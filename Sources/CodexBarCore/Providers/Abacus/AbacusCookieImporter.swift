@@ -6,7 +6,7 @@ import SweetCookieKit
 // MARK: - Abacus Cookie Importer
 
 public enum AbacusCookieImporter {
-    private static let log = CodexBarLog.logger(LogCategories.abacusCookie)
+    private static let log = CodexBarLog.logger(LogCategories.provider(.abacus, scope: "cookie"))
     private static let cookieClient = BrowserCookieClient()
     private static let cookieDomains = ["abacus.ai", "apps.abacus.ai"]
     private static let cookieImportOrder: BrowserCookieImportOrder =
@@ -29,19 +29,7 @@ public enum AbacusCookieImporter {
     /// substring match would otherwise accept it (e.g. "csrftoken").
     private static let excludedCookiePrefixes = ["csrf", "_ga", "_gid", "tracking", "analytics"]
 
-    public struct SessionInfo: Sendable {
-        public let cookies: [HTTPCookie]
-        public let sourceLabel: String
-
-        public init(cookies: [HTTPCookie], sourceLabel: String) {
-            self.cookies = cookies
-            self.sourceLabel = sourceLabel
-        }
-
-        public var cookieHeader: String {
-            self.cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        }
-    }
+    public typealias SessionInfo = BrowserCookieImportSupport.SessionInfo<AbacusCookieImporter>
 
     /// Returns all candidate sessions across browsers/profiles, ordered by
     /// import priority.  Callers should try each in turn so that a stale
@@ -53,7 +41,7 @@ public enum AbacusCookieImporter {
     public static func importSessions(
         browserDetection: BrowserDetection = BrowserDetection(),
         preferredBrowsers: [Browser] = [.chrome],
-        logger: ((String) -> Void)? = nil) throws -> [SessionInfo]
+        logger: ((String) -> Void)? = nil) -> [SessionInfo]
     {
         var candidates: [SessionInfo] = []
         let installedBrowsers = preferredBrowsers.isEmpty
@@ -91,27 +79,7 @@ public enum AbacusCookieImporter {
             }
         }
 
-        guard !candidates.isEmpty else {
-            throw AbacusUsageError.noSessionCookie
-        }
         return candidates
-    }
-
-    /// Cheap check for whether any browser has an Abacus session cookie,
-    /// used by the fetch strategy's `isAvailable()`.
-    public static func hasSession(
-        browserDetection: BrowserDetection = BrowserDetection(),
-        preferredBrowsers: [Browser] = [.chrome],
-        logger: ((String) -> Void)? = nil) -> Bool
-    {
-        do {
-            return try !self.importSessions(
-                browserDetection: browserDetection,
-                preferredBrowsers: preferredBrowsers,
-                logger: logger).isEmpty
-        } catch {
-            return false
-        }
     }
 
     /// Returns `true` if the cookie set contains at least one cookie whose name

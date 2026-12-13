@@ -31,33 +31,6 @@ public struct WindsurfGetPlanStatusResponse: Sendable, Equatable {
 
 extension WindsurfGetPlanStatusResponse {
     public func toUsageSnapshot() -> UsageSnapshot {
-        var primary: RateWindow?
-        var secondary: RateWindow?
-
-        if let status = self.planStatus {
-            if let daily = status.dailyQuotaRemainingPercent {
-                let resetDate = status.dailyQuotaResetAtUnix.map {
-                    Date(timeIntervalSince1970: TimeInterval($0))
-                }
-                primary = RateWindow(
-                    usedPercent: max(0, min(100, 100 - Double(daily))),
-                    windowMinutes: nil,
-                    resetsAt: resetDate,
-                    resetDescription: Self.formatResetDescription(resetDate))
-            }
-
-            if let weekly = status.weeklyQuotaRemainingPercent {
-                let resetDate = status.weeklyQuotaResetAtUnix.map {
-                    Date(timeIntervalSince1970: TimeInterval($0))
-                }
-                secondary = RateWindow(
-                    usedPercent: max(0, min(100, 100 - Double(weekly))),
-                    windowMinutes: nil,
-                    resetsAt: resetDate,
-                    resetDescription: Self.formatResetDescription(resetDate))
-            }
-        }
-
         var orgDescription: String?
         if let endDate = self.planStatus?.planEnd {
             let formatter = DateFormatter()
@@ -73,30 +46,26 @@ extension WindsurfGetPlanStatusResponse {
             loginMethod: self.planStatus?.planInfo?.planName)
 
         return UsageSnapshot(
-            primary: primary,
-            secondary: secondary,
+            primary: Self.quotaWindow(
+                remainingPercent: self.planStatus?.dailyQuotaRemainingPercent,
+                resetAtUnix: self.planStatus?.dailyQuotaResetAtUnix),
+            secondary: Self.quotaWindow(
+                remainingPercent: self.planStatus?.weeklyQuotaRemainingPercent,
+                resetAtUnix: self.planStatus?.weeklyQuotaResetAtUnix),
             updatedAt: Date(),
             identity: identity)
     }
 
-    private static func formatResetDescription(_ date: Date?) -> String? {
-        guard let date else { return nil }
-        let now = Date()
-        let interval = date.timeIntervalSince(now)
-        guard interval > 0 else { return "Expired" }
-
-        let hours = Int(interval / 3600)
-        let minutes = Int((interval.truncatingRemainder(dividingBy: 3600)) / 60)
-
-        if hours > 24 {
-            let days = hours / 24
-            let remainingHours = hours % 24
-            return "Resets in \(days)d \(remainingHours)h"
-        } else if hours > 0 {
-            return "Resets in \(hours)h \(minutes)m"
-        } else {
-            return "Resets in \(minutes)m"
-        }
+    private static func quotaWindow(remainingPercent: Int?, resetAtUnix: Int64?) -> RateWindow? {
+        let reset = resetAtUnix.flatMap { $0 > 0 ? Date(timeIntervalSince1970: TimeInterval($0)) : nil }
+        // Protobuf can omit a zero remaining percentage. The reset for this specific window tells us it
+        // exists even when exhausted. Plans that report neither field should still omit the window.
+        guard remainingPercent != nil || reset != nil else { return nil }
+        return RateWindow(
+            usedPercent: max(0, min(100, 100 - Double(remainingPercent ?? 0))),
+            windowMinutes: nil,
+            resetsAt: reset,
+            resetDescription: UsageFormatter.compactResetDescription(reset))
     }
 }
 
@@ -119,7 +88,8 @@ public enum WindsurfWebFetcherError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .noSessionData:
-            "No Windsurf web session found in Chromium localStorage. Sign in to windsurf.com in Chrome or Edge first."
+            "No Windsurf web session found in Chromium localStorage. " +
+                "Sign in to app.devin.ai or windsurf.com in Chrome first."
         case let .invalidManualSession(message):
             "Invalid Windsurf session payload: \(message)"
         case let .apiCallFailed(message):
@@ -328,9 +298,7 @@ public enum WindsurfWebFetcher {
         request.setValue("application/proto", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "Connect-Protocol-Version")
         self.applyWindsurfHeaders(to: &request, auth: auth)
-        request.httpBody = WindsurfPlanStatusProtoCodec.encodeRequest(
-            authToken: auth.sessionToken,
-            includeTopUpStatus: true)
+        request.httpBody = WindsurfPlanStatusProtoCodec.encodeRequest(authToken: auth.sessionToken)
 
         let response: ProviderHTTPResponse
         do {
@@ -373,41 +341,13 @@ public enum WindsurfWebFetcher {
 enum WindsurfPlanStatusProtoCodec {
     /// Field numbers come from Windsurf's bundled protobuf metadata in
     /// `/Applications/Windsurf.app/.../extension.js` and were re-verified against live browser traffic on 2026-04-17.
-    struct Request: Equatable {
-        let authToken: String
-        let includeTopUpStatus: Bool
-    }
-
-    static func encodeRequest(authToken: String, includeTopUpStatus: Bool) -> Data {
-        var data = Data()
-        self.appendFieldKey(1, wireType: .lengthDelimited, to: &data)
-        self.appendString(authToken, to: &data)
-        self.appendFieldKey(2, wireType: .varint, to: &data)
-        self.appendVarint(includeTopUpStatus ? 1 : 0, to: &data)
+    static func encodeRequest(authToken: String) -> Data {
+        var data = Data([0x0A])
+        let token = Data(authToken.utf8)
+        self.appendVarint(UInt64(token.count), to: &data)
+        data.append(token)
+        data.append(contentsOf: [0x10, 0x01])
         return data
-    }
-
-    static func decodeRequest(_ data: Data) throws -> Request {
-        var reader = ProtoReader(data: data)
-        var authToken: String?
-        var includeTopUpStatus = false
-
-        while let field = try reader.nextField() {
-            switch (field.number, field.wireType) {
-            case (1, .lengthDelimited):
-                authToken = try reader.readString()
-            case (2, .varint):
-                includeTopUpStatus = try reader.readVarint() != 0
-            default:
-                try reader.skipFieldBody(wireType: field.wireType)
-            }
-        }
-
-        guard let authToken else {
-            throw WindsurfProtoError.missingField("auth_token")
-        }
-
-        return Request(authToken: authToken, includeTopUpStatus: includeTopUpStatus)
     }
 
     static func decodeResponse(_ data: Data) throws -> WindsurfGetPlanStatusResponse {
@@ -535,16 +475,6 @@ enum WindsurfPlanStatusProtoCodec {
         return Date(timeIntervalSince1970: timeInterval)
     }
 
-    private static func appendString(_ string: String, to data: inout Data) {
-        let encoded = Data(string.utf8)
-        self.appendVarint(UInt64(encoded.count), to: &data)
-        data.append(encoded)
-    }
-
-    private static func appendFieldKey(_ fieldNumber: Int, wireType: ProtoWireType, to data: inout Data) {
-        self.appendVarint(UInt64((fieldNumber << 3) | Int(wireType.rawValue)), to: &data)
-    }
-
     private static func appendVarint(_ value: UInt64, to data: inout Data) {
         var remaining = value
         while remaining >= 0x80 {
@@ -559,7 +489,6 @@ enum WindsurfProtoError: LocalizedError {
     case truncated
     case invalidWireType(UInt64)
     case invalidUTF8
-    case missingField(String)
     case unsupportedWireType(ProtoWireType)
     case malformedFieldKey
 
@@ -571,8 +500,6 @@ enum WindsurfProtoError: LocalizedError {
             "invalid wire type \(rawValue)"
         case .invalidUTF8:
             "invalid UTF-8 string"
-        case let .missingField(name):
-            "missing protobuf field \(name)"
         case let .unsupportedWireType(type):
             "unsupported protobuf wire type \(type.rawValue)"
         case .malformedFieldKey:

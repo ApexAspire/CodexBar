@@ -1,11 +1,11 @@
 import Foundation
 
-// MARK: - Amount Response Models
+// MARK: - Usage Response Models
 
-struct DeepSeekAmountPayload: Decodable {
+struct DeepSeekUsagePayload<Body: Decodable>: Decodable {
     let code: Int?
     let msg: String?
-    let data: DeepSeekAmountData?
+    let data: DeepSeekUsageData<Body>?
 
     private enum CodingKeys: String, CodingKey {
         case code, msg, data
@@ -15,22 +15,19 @@ struct DeepSeekAmountPayload: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.code = try container.decodeIfPresent(Int.self, forKey: .code)
         self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
-        if container.contains(.data) {
-            if let dataValue = try? container.decodeIfPresent(DeepSeekAmountData.self, forKey: .data) {
-                self.data = dataValue
-            } else {
-                self.data = nil
-            }
+        if let code, code != 0 {
+            // Error envelopes are not schema-stable. Preserve their code even if `data` has an unexpected shape.
+            self.data = try? container.decodeIfPresent(DeepSeekUsageData<Body>.self, forKey: .data)
         } else {
-            self.data = nil
+            self.data = try container.decodeIfPresent(DeepSeekUsageData<Body>.self, forKey: .data)
         }
     }
 }
 
-struct DeepSeekAmountData: Decodable {
+struct DeepSeekUsageData<Body: Decodable>: Decodable {
     let bizCode: Int?
     let bizMsg: String?
-    let bizData: DeepSeekAmountBizData?
+    let bizData: Body?
 
     private enum CodingKeys: String, CodingKey {
         case bizCode = "biz_code"
@@ -42,14 +39,10 @@ struct DeepSeekAmountData: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.bizCode = try container.decodeIfPresent(Int.self, forKey: .bizCode)
         self.bizMsg = try container.decodeIfPresent(String.self, forKey: .bizMsg)
-        if container.contains(.bizData) {
-            if let dataValue = try? container.decodeIfPresent(DeepSeekAmountBizData.self, forKey: .bizData) {
-                self.bizData = dataValue
-            } else {
-                self.bizData = nil
-            }
+        if let bizCode, bizCode != 0 {
+            self.bizData = try? container.decodeIfPresent(Body.self, forKey: .bizData)
         } else {
-            self.bizData = nil
+            self.bizData = try container.decodeIfPresent(Body.self, forKey: .bizData)
         }
     }
 }
@@ -63,55 +56,9 @@ struct DeepSeekAmountBizData: Decodable {
     }
 }
 
-// MARK: - Cost Response Models
-
-struct DeepSeekCostPayload: Decodable {
-    let code: Int?
-    let msg: String?
-    let data: DeepSeekCostData?
-
-    private enum CodingKeys: String, CodingKey {
-        case code, msg, data
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.code = try container.decodeIfPresent(Int.self, forKey: .code)
-        self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
-        if container.contains(.data) {
-            if let dataValue = try? container.decodeIfPresent(DeepSeekCostData.self, forKey: .data) {
-                self.data = dataValue
-            } else {
-                self.data = nil
-            }
-        } else {
-            self.data = nil
-        }
-    }
-}
-
-struct DeepSeekCostData: Decodable {
-    let bizCode: Int?
-    let bizMsg: String?
-    let bizData: [DeepSeekCostBizDataItem]?
-
-    private enum CodingKeys: String, CodingKey {
-        case bizCode = "biz_code"
-        case bizMsg = "biz_msg"
-        case bizData = "biz_data"
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.bizCode = try container.decodeIfPresent(Int.self, forKey: .bizCode)
-        self.bizMsg = try container.decodeIfPresent(String.self, forKey: .bizMsg)
-        self.bizData = try container.decodeIfPresent([DeepSeekCostBizDataItem].self, forKey: .bizData)
-    }
-}
-
 struct DeepSeekCostBizDataItem: Decodable {
-    let total: [DeepSeekCostModelUsage]?
-    let days: [DeepSeekCostDayUsage]?
+    let total: [DeepSeekModelUsage]?
+    let days: [DeepSeekDayUsage]?
     let currency: String?
 
     private enum CodingKeys: String, CodingKey {
@@ -148,33 +95,6 @@ struct DeepSeekUsageItem: Decodable {
     }
 }
 
-struct DeepSeekCostModelUsage: Decodable {
-    let model: String?
-    let usage: [DeepSeekCostItem]?
-
-    private enum CodingKeys: String, CodingKey {
-        case model, usage
-    }
-}
-
-struct DeepSeekCostDayUsage: Decodable {
-    let date: String?
-    let data: [DeepSeekCostModelUsage]?
-
-    private enum CodingKeys: String, CodingKey {
-        case date, data
-    }
-}
-
-struct DeepSeekCostItem: Decodable {
-    let type: String?
-    let amount: String?
-
-    private enum CodingKeys: String, CodingKey {
-        case type, amount
-    }
-}
-
 // MARK: - Domain Models
 
 public struct DeepSeekUsageSummary: Sendable, Equatable {
@@ -187,18 +107,11 @@ public struct DeepSeekUsageSummary: Sendable, Equatable {
     public let topModel: String?
     public let categoryBreakdown: [DeepSeekCategoryBreakdown]
     public let daily: [DeepSeekDailyUsage]
+    public let modelCosts: [DeepSeekModelCost]
     public let currency: String
+    public let apiKeyCount: Int
+    public let period: DeepSeekUsagePeriod
     public let updatedAt: Date
-    /// Populated when the snapshot is enriched with balance endpoint data.
-    public let totalBalance: Double?
-    public let grantedBalance: Double?
-    public let toppedUpBalance: Double?
-    public let balanceCurrency: String?
-    public let balanceAvailable: Bool?
-    /// Rolling last-24h spend computed from locally sampled balance deltas
-    /// (the platform API only exposes per-day buckets). Nil until the local
-    /// history holds at least two samples inside the window.
-    public let last24hCost: Double?
 
     public init(
         todayTokens: Int,
@@ -211,13 +124,10 @@ public struct DeepSeekUsageSummary: Sendable, Equatable {
         categoryBreakdown: [DeepSeekCategoryBreakdown],
         daily: [DeepSeekDailyUsage],
         currency: String,
-        updatedAt: Date,
-        totalBalance: Double? = nil,
-        grantedBalance: Double? = nil,
-        toppedUpBalance: Double? = nil,
-        balanceCurrency: String? = nil,
-        balanceAvailable: Bool? = nil,
-        last24hCost: Double? = nil)
+        modelCosts: [DeepSeekModelCost] = [],
+        apiKeyCount: Int = 0,
+        period: DeepSeekUsagePeriod = .currentMonth,
+        updatedAt: Date)
     {
         self.todayTokens = todayTokens
         self.currentMonthTokens = currentMonthTokens
@@ -228,15 +138,27 @@ public struct DeepSeekUsageSummary: Sendable, Equatable {
         self.topModel = topModel
         self.categoryBreakdown = categoryBreakdown
         self.daily = daily
+        self.modelCosts = modelCosts
         self.currency = currency
+        self.apiKeyCount = apiKeyCount
+        self.period = period
         self.updatedAt = updatedAt
-        self.totalBalance = totalBalance
-        self.grantedBalance = grantedBalance
-        self.toppedUpBalance = toppedUpBalance
-        self.balanceCurrency = balanceCurrency
-        self.balanceAvailable = balanceAvailable
-        self.last24hCost = last24hCost
     }
+}
+
+public struct DeepSeekModelCost: Sendable, Equatable {
+    public let model: String
+    public let cost: Double
+
+    public init(model: String, cost: Double) {
+        self.model = model
+        self.cost = cost
+    }
+}
+
+public enum DeepSeekUsagePeriod: Sendable, Equatable {
+    case last30Days
+    case currentMonth
 }
 
 public struct DeepSeekCategoryBreakdown: Sendable, Equatable {
@@ -256,10 +178,13 @@ public enum DeepSeekUsageCategory: String, Sendable, Equatable {
     case promptCacheMissToken = "PROMPT_CACHE_MISS_TOKEN"
     case responseToken = "RESPONSE_TOKEN"
     case request = "REQUEST"
-    /// A category key DeepSeek introduced or renamed that we don't model.
-    /// Never dropped: unknown token/cost lines still count toward token and
-    /// spend sums (a rename must degrade into a visible wrong lane, not
-    /// silent zeros). Only the per-category breakdown skips it.
+    /// Server-tool call counter. Not a token or spend amount; upstream folds it into request totals
+    /// through the separate `function_series` block, so it never counts toward token sums.
+    case functionCall = "FUNCTION_CALL"
+    /// Fork (f6509944c): a category key DeepSeek introduced or renamed that we don't model.
+    /// Never dropped: unknown token/cost lines still count toward token and spend sums
+    /// (a rename must degrade into a visible wrong lane, not silent zeros). Only the
+    /// per-category breakdown skips it.
     case unknown
 
     public init(rawValue: String) {
@@ -272,9 +197,16 @@ public enum DeepSeekUsageCategory: String, Sendable, Equatable {
             self = .responseToken
         case "REQUEST":
             self = .request
+        case "FUNCTION_CALL":
+            self = .functionCall
         default:
             self = .unknown
         }
+    }
+
+    /// Counters that are neither token amounts nor spend (requests, tool calls).
+    var isCounter: Bool {
+        self == .request || self == .functionCall
     }
 }
 
@@ -283,62 +215,24 @@ public struct DeepSeekDailyUsage: Sendable, Equatable {
     public let totalTokens: Int
     public let cost: Double?
     public let requestCount: Int
-    /// PROMPT_CACHE_MISS_TOKEN — input tokens billed at the full prompt rate.
-    public let cacheMissTokens: Int
-    /// PROMPT_CACHE_HIT_TOKEN — input tokens served from DeepSeek's prompt cache.
-    public let cacheHitTokens: Int
-    /// RESPONSE_TOKEN — output tokens.
-    public let outputTokens: Int
 
-    public init(
-        date: String,
-        totalTokens: Int,
-        cost: Double?,
-        requestCount: Int,
-        cacheMissTokens: Int = 0,
-        cacheHitTokens: Int = 0,
-        outputTokens: Int = 0)
-    {
+    public init(date: String, totalTokens: Int, cost: Double?, requestCount: Int) {
         self.date = date
         self.totalTokens = totalTokens
         self.cost = cost
         self.requestCount = requestCount
-        self.cacheMissTokens = cacheMissTokens
-        self.cacheHitTokens = cacheHitTokens
-        self.outputTokens = outputTokens
     }
 }
 
 // MARK: - Parsing
 
 enum DeepSeekUsageCostParser {
-    static func decodeAmountPayload(data: Data) throws -> DeepSeekAmountPayload {
-        let payload = try JSONDecoder().decode(DeepSeekAmountPayload.self, from: data)
-        try Self.rejectBusinessError(code: payload.code, message: payload.msg)
-        return payload
+    static func decodeAmountPayload(data: Data) throws -> DeepSeekUsagePayload<DeepSeekAmountBizData> {
+        try JSONDecoder().decode(DeepSeekUsagePayload<DeepSeekAmountBizData>.self, from: data)
     }
 
-    static func decodeCostPayload(data: Data) throws -> DeepSeekCostPayload {
-        let payload = try JSONDecoder().decode(DeepSeekCostPayload.self, from: data)
-        try Self.rejectBusinessError(code: payload.code, message: payload.msg)
-        return payload
-    }
-
-    /// The platform usage API answers `HTTP 200` even when it refuses the request, putting the real
-    /// outcome in the body (`{"code": 40003, "msg": "Authorization Failed (invalid token)"}`). The
-    /// transport-level status check upstream therefore cannot see the failure, and without this the
-    /// refusal decodes into a payload with no `days` and is indistinguishable from a genuinely
-    /// unused month — an empty chart that looks like real data.
-    private static func rejectBusinessError(code: Int?, message: String?) throws {
-        guard let code, code != 0 else { return }
-        let detail = message?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = (detail?.isEmpty == false) ? "\(detail!) (code \(code))" : "code \(code)"
-        // 40003 and its neighbours are credential refusals: the usage analysis endpoints live on the
-        // web console API and do not accept a plain `sk-` API key.
-        if code == 40003 || code == 40001 || code == 401 {
-            throw DeepSeekUsageError.missingCredentials
-        }
-        throw DeepSeekUsageError.apiError(text)
+    static func decodeCostPayload(data: Data) throws -> DeepSeekUsagePayload<[DeepSeekCostBizDataItem]> {
+        try JSONDecoder().decode(DeepSeekUsagePayload<[DeepSeekCostBizDataItem]>.self, from: data)
     }
 
     static func parse(
@@ -347,31 +241,26 @@ enum DeepSeekUsageCostParser {
         now: Date = Date(),
         calendar: Calendar = .current) throws -> DeepSeekUsageSummary
     {
-        let amountPayload: DeepSeekAmountPayload
-        let costPayload: DeepSeekCostPayload
+        let amountPayload: DeepSeekUsagePayload<DeepSeekAmountBizData>
+        let costPayload: DeepSeekUsagePayload<[DeepSeekCostBizDataItem]>
         do {
             amountPayload = try self.decodeAmountPayload(data: amountData)
         } catch {
-            throw DeepSeekUsageError.parseFailed("amount: \(error.localizedDescription)")
+            throw DeepSeekUsageError.parseFailed("amount: \(self.decodingFailureDescription(error))")
         }
         do {
             costPayload = try self.decodeCostPayload(data: costData)
         } catch {
-            throw DeepSeekUsageError.parseFailed("cost: \(error.localizedDescription)")
+            throw DeepSeekUsageError.parseFailed("cost: \(self.decodingFailureDescription(error))")
         }
 
-        // Validate responses
-        if let code = amountPayload.code, code != 0 {
-            throw DeepSeekUsageError.apiError("amount code \(code)")
-        }
-        if let bizCode = amountPayload.data?.bizCode, bizCode != 0 {
-            throw DeepSeekUsageError.apiError("amount biz_code \(bizCode)")
-        }
-        if let code = costPayload.code, code != 0 {
-            throw DeepSeekUsageError.apiError("cost code \(code)")
-        }
-        if let bizCode = costPayload.data?.bizCode, bizCode != 0 {
-            throw DeepSeekUsageError.apiError("cost biz_code \(bizCode)")
+        for (code, field) in [
+            (amountPayload.code, "amount code"),
+            (amountPayload.data?.bizCode, "amount biz_code"),
+            (costPayload.code, "cost code"),
+            (costPayload.data?.bizCode, "cost biz_code"),
+        ] {
+            try self.validateResponseCode(code, field: field)
         }
 
         guard let amountBizData = amountPayload.data?.bizData else {
@@ -398,6 +287,21 @@ enum DeepSeekUsageCostParser {
             calendar: calendar))
     }
 
+    private static func validateResponseCode(_ code: Int?, field: String) throws {
+        guard let code, code != 0 else { return }
+        if code == 40002 || code == 40003 {
+            throw DeepSeekUsageError.invalidPlatformToken
+        }
+        throw DeepSeekUsageError.apiError("\(field) \(code)")
+    }
+
+    private static func decodingFailureDescription(_ error: any Error) -> String {
+        if error is DecodingError {
+            return String(describing: error)
+        }
+        return error.localizedDescription
+    }
+
     // MARK: - Aggregation
 
     private struct AggregationContext {
@@ -406,12 +310,12 @@ enum DeepSeekUsageCostParser {
         let startOfMonth: Date
         let now: Date
         let dailyAmountMap: [String: [String: [DeepSeekUsageItem]]]
-        let dailyCostMap: [String: [String: [DeepSeekCostItem]]]
+        let dailyCostMap: [String: [String: [DeepSeekUsageItem]]]
         let allDates: Set<String>
 
         init(
             dailyAmounts: [DeepSeekDayUsage],
-            dailyCosts: [DeepSeekCostDayUsage],
+            dailyCosts: [DeepSeekDayUsage],
             now: Date,
             calendar: Calendar)
         {
@@ -423,8 +327,8 @@ enum DeepSeekUsageCostParser {
             components.day = 1
             self.startOfMonth = calendar.date(from: components) ?? now
 
-            self.dailyAmountMap = Self.buildAmountMap(from: dailyAmounts)
-            self.dailyCostMap = Self.buildCostMap(from: dailyCosts)
+            self.dailyAmountMap = Self.buildMap(from: dailyAmounts)
+            self.dailyCostMap = Self.buildMap(from: dailyCosts)
 
             var dates: Set<String> = []
             for date in self.dailyAmountMap.keys {
@@ -442,10 +346,10 @@ enum DeepSeekUsageCostParser {
                   let month = components.month,
                   let day = components.day
             else { return "" }
-            return String(format: "%04d-%02d-%02d", year, month, day)
+            return CostUsageLocalDay.key(year: year, month: month, day: day)
         }
 
-        static func buildAmountMap(
+        static func buildMap(
             from dailyAmounts: [DeepSeekDayUsage]) -> [String: [String: [DeepSeekUsageItem]]]
         {
             var result: [String: [String: [DeepSeekUsageItem]]] = [:]
@@ -465,34 +369,13 @@ enum DeepSeekUsageCostParser {
             }
             return result
         }
-
-        static func buildCostMap(
-            from dailyCosts: [DeepSeekCostDayUsage]) -> [String: [String: [DeepSeekCostItem]]]
-        {
-            var result: [String: [String: [DeepSeekCostItem]]] = [:]
-            for dayUsage in dailyCosts {
-                guard let date = dayUsage.date else { continue }
-                var modelMap: [String: [DeepSeekCostItem]] = [:]
-                for modelUsage in dayUsage.data ?? [] {
-                    guard let model = modelUsage.model else { continue }
-                    let items = modelUsage.usage ?? []
-                    if !items.isEmpty {
-                        modelMap[model] = items
-                    }
-                }
-                if !modelMap.isEmpty {
-                    result[date] = modelMap
-                }
-            }
-            return result
-        }
     }
 
     private struct AggregationInput {
         let totalAmounts: [DeepSeekModelUsage]
-        let totalCosts: [DeepSeekCostModelUsage]
+        let totalCosts: [DeepSeekModelUsage]
         let dailyAmounts: [DeepSeekDayUsage]
-        let dailyCosts: [DeepSeekCostDayUsage]
+        let dailyCosts: [DeepSeekDayUsage]
         let currency: String
         let now: Date
         let calendar: Calendar
@@ -506,29 +389,26 @@ enum DeepSeekUsageCostParser {
             calendar: input.calendar)
 
         // Today aggregation
-        let todayResult = self.aggregateDay(
-            dateString: ctx.todayString,
+        let todayResult = self.aggregateDays(
+            dates: CollectionOfOne(ctx.todayString),
             amountMap: ctx.dailyAmountMap,
-            costMap: ctx.dailyCostMap,
-            calendar: ctx.calendar)
+            costMap: ctx.dailyCostMap)
 
-        // Month aggregation
-        let dailyCtx = DailyAggregationContext(
-            allDates: ctx.allDates,
-            startOfMonth: ctx.startOfMonth,
-            now: ctx.now,
+        let monthResult = self.aggregateDays(
+            dates: ctx.allDates.lazy.filter { date in
+                guard let parsed = self.parseDate(date, calendar: ctx.calendar) else { return false }
+                return parsed >= ctx.startOfMonth && parsed <= ctx.now
+            },
             amountMap: ctx.dailyAmountMap,
-            costMap: ctx.dailyCostMap,
-            calendar: ctx.calendar)
-        let monthResult = self.aggregateMonth(ctx: dailyCtx)
+            costMap: ctx.dailyCostMap)
 
         // Model and category breakdown from totals
-        let (topModel, categoryBreakdown) = self.buildBreakdowns(
+        let (topModel, categoryBreakdown, modelCosts) = self.buildBreakdowns(
             totalAmounts: input.totalAmounts,
             totalCosts: input.totalCosts)
 
         // Daily usage array
-        let dailyUsages = self.buildDailyUsages(ctx: dailyCtx)
+        let dailyUsages = self.buildDailyUsages(ctx: ctx)
 
         return DeepSeekUsageSummary(
             todayTokens: todayResult.tokens,
@@ -541,6 +421,9 @@ enum DeepSeekUsageCostParser {
             categoryBreakdown: categoryBreakdown,
             daily: dailyUsages,
             currency: input.currency,
+            modelCosts: modelCosts,
+            apiKeyCount: 0,
+            period: .currentMonth,
             updatedAt: input.now)
     }
 
@@ -550,86 +433,34 @@ enum DeepSeekUsageCostParser {
         let requests: Int
     }
 
-    private struct DailyAggregationContext {
-        let allDates: Set<String>
-        let startOfMonth: Date
-        let now: Date
-        let amountMap: [String: [String: [DeepSeekUsageItem]]]
-        let costMap: [String: [String: [DeepSeekCostItem]]]
-        let calendar: Calendar
-    }
-
-    private static func aggregateDay(
-        dateString: String,
+    private static func aggregateDays(
+        dates: some Sequence<String>,
         amountMap: [String: [String: [DeepSeekUsageItem]]],
-        costMap: [String: [String: [DeepSeekCostItem]]],
-        calendar: Calendar) -> DayAggregationResult
+        costMap: [String: [String: [DeepSeekUsageItem]]]) -> DayAggregationResult
     {
         var tokens = 0
         var cost: Double?
         var requests = 0
 
-        if let amounts = amountMap[dateString] {
-            for items in amounts.values {
-                for item in items {
-                    let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                    if category == .request {
-                        requests += self.parseTokenAmount(item.amount)
-                    } else {
-                        tokens += self.parseTokenAmount(item.amount)
-                    }
-                }
-            }
-        }
-
-        if let costs = costMap[dateString] {
-            for items in costs.values {
-                for item in items {
-                    let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                    if category != .request {
-                        let amount = Self.parseCostAmount(item.amount)
-                        if let existing = cost {
-                            cost = existing + amount
-                        } else {
-                            cost = amount
-                        }
-                    }
-                }
-            }
-        }
-
-        return DayAggregationResult(tokens: tokens, cost: cost, requests: requests)
-    }
-
-    private static func aggregateMonth(ctx: DailyAggregationContext) -> DayAggregationResult {
-        var tokens = 0
-        var cost: Double?
-        var requests = 0
-
-        for date in ctx.allDates {
-            guard let parsed = self.parseDate(date, calendar: ctx.calendar),
-                  parsed >= ctx.startOfMonth,
-                  parsed <= ctx.now
-            else { continue }
-
-            if let amounts = ctx.amountMap[date] {
+        for dateString in dates {
+            if let amounts = amountMap[dateString] {
                 for items in amounts.values {
                     for item in items {
                         let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
                         if category == .request {
-                            requests += Self.parseTokenAmount(item.amount)
-                        } else {
-                            tokens += Self.parseTokenAmount(item.amount)
+                            requests += self.parseTokenAmount(item.amount)
+                        } else if !category.isCounter {
+                            tokens += self.parseTokenAmount(item.amount)
                         }
                     }
                 }
             }
 
-            if let costs = ctx.costMap[date] {
+            if let costs = costMap[dateString] {
                 for items in costs.values {
                     for item in items {
                         let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                        if category != .request {
+                        if !category.isCounter {
                             let amount = Self.parseCostAmount(item.amount)
                             if let existing = cost {
                                 cost = existing + amount
@@ -647,18 +478,19 @@ enum DeepSeekUsageCostParser {
 
     private static func buildBreakdowns(
         totalAmounts: [DeepSeekModelUsage],
-        totalCosts: [DeepSeekCostModelUsage]) -> (String?, [DeepSeekCategoryBreakdown])
+        totalCosts: [DeepSeekModelUsage]) -> (String?, [DeepSeekCategoryBreakdown], [DeepSeekModelCost])
     {
         var modelTokens: [String: Int] = [:]
         var categoryTokens: [DeepSeekUsageCategory: Int] = [:]
         var categoryCosts: [DeepSeekUsageCategory: Double] = [:]
+        var modelCosts = ModelCostTotals()
 
         for modelUsage in totalAmounts {
             guard let model = modelUsage.model else { continue }
             var total = 0
             for item in modelUsage.usage ?? [] {
                 let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                if category != .request {
+                if !category.isCounter {
                     let amount = Self.parseTokenAmount(item.amount)
                     total += amount
                     categoryTokens[category, default: 0] += amount
@@ -668,18 +500,31 @@ enum DeepSeekUsageCostParser {
         }
 
         for costUsage in totalCosts {
-            guard costUsage.model != nil else { continue }
-            for item in costUsage.usage ?? [] {
+            guard let model = costUsage.model else { continue }
+            guard let items = costUsage.usage else {
+                modelCosts.add(nil, model: model)
+                continue
+            }
+            for item in items {
                 let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                if category != .request {
-                    let amount = Self.parseCostAmount(item.amount)
-                    categoryCosts[category, default: 0] += amount
+                if category == .unknown {
+                    // Upstream: an unmodelled cost type withholds only that model's total rather than
+                    // publishing a plausible but incomplete per-model figure. Spend sums still count it.
+                    modelCosts.add(nil, model: model)
+                    continue
+                }
+                if !category.isCounter {
+                    let amount = item.amount.flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+                    categoryCosts[category, default: 0] += amount ?? 0
+                    modelCosts.add(amount, model: model)
                 }
             }
         }
 
         let topModel = modelTokens.max {
-            if $0.value == $1.value { return $0.key > $1.key }
+            if $0.value == $1.value {
+                return $0.key > $1.key
+            }
             return $0.value < $1.value
         }?.key
 
@@ -691,10 +536,37 @@ enum DeepSeekUsageCostParser {
                 cost: categoryCosts[category]))
         }
 
-        return (topModel, breakdown)
+        return (topModel, breakdown, modelCosts.values)
     }
 
-    private static func buildDailyUsages(ctx: DailyAggregationContext) -> [DeepSeekDailyUsage] {
+    private struct ModelCostTotals {
+        private var totals: [String: Double] = [:]
+        private var unavailable: Set<String> = []
+
+        mutating func add(_ amount: Double?, model rawModel: String?) {
+            guard let model = rawModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !model.isEmpty, !self.unavailable.contains(model)
+            else { return }
+            if let amount, amount.isFinite, amount.sign != .minus {
+                let total = (self.totals[model] ?? 0) + amount
+                if total.isFinite {
+                    self.totals[model] = total
+                    return
+                }
+            }
+            // A malformed component must not leave a plausible but incomplete model total.
+            self.unavailable.insert(model)
+            self.totals.removeValue(forKey: model)
+        }
+
+        var values: [DeepSeekModelCost] {
+            self.totals.map { DeepSeekModelCost(model: $0.key, cost: $0.value) }.sorted {
+                $0.cost == $1.cost ? $0.model < $1.model : $0.cost > $1.cost
+            }
+        }
+    }
+
+    private static func buildDailyUsages(ctx: AggregationContext) -> [DeepSeekDailyUsage] {
         var result: [DeepSeekDailyUsage] = []
 
         for date in ctx.allDates.sorted() {
@@ -703,60 +575,16 @@ enum DeepSeekUsageCostParser {
                   parsed <= ctx.now
             else { continue }
 
-            var dayTokens = 0
-            var dayCost: Double?
-            var dayRequests = 0
-            var dayCacheMiss = 0
-            var dayCacheHit = 0
-            var dayOutput = 0
-
-            if let amounts = ctx.amountMap[date] {
-                for items in amounts.values {
-                    for item in items {
-                        let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                        let amount = Self.parseTokenAmount(item.amount)
-                        if category == .request {
-                            dayRequests += amount
-                            continue
-                        }
-                        // Unknown categories still count toward the day total (a DeepSeek rename must
-                        // show up as a visible token gap between total and the lanes, never as silent
-                        // zeros) but cannot be attributed to an input/output lane.
-                        dayTokens += amount
-                        switch category {
-                        case .promptCacheMissToken: dayCacheMiss += amount
-                        case .promptCacheHitToken: dayCacheHit += amount
-                        case .responseToken: dayOutput += amount
-                        case .request, .unknown: break
-                        }
-                    }
-                }
-            }
-
-            if let costs = ctx.costMap[date] {
-                for items in costs.values {
-                    for item in items {
-                        let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
-                        if category != .request {
-                            let amount = Self.parseCostAmount(item.amount)
-                            if let existing = dayCost {
-                                dayCost = existing + amount
-                            } else {
-                                dayCost = amount
-                            }
-                        }
-                    }
-                }
-            }
+            let day = self.aggregateDays(
+                dates: CollectionOfOne(date),
+                amountMap: ctx.dailyAmountMap,
+                costMap: ctx.dailyCostMap)
 
             result.append(DeepSeekDailyUsage(
                 date: date,
-                totalTokens: dayTokens,
-                cost: dayCost,
-                requestCount: dayRequests,
-                cacheMissTokens: dayCacheMiss,
-                cacheHitTokens: dayCacheHit,
-                outputTokens: dayOutput))
+                totalTokens: day.tokens,
+                cost: day.cost,
+                requestCount: day.requests))
         }
 
         return result
@@ -786,5 +614,315 @@ enum DeepSeekUsageCostParser {
         formatter.timeZone = calendar.timeZone
         formatter.dateFormat = "yyyy-MM-dd"
         return formatter.date(from: trimmed)
+    }
+
+    // MARK: - By-API-key dashboard series
+
+    /// The Platform usage page lists spend per key and model as timestamped
+    /// buckets. Fold that into the same summary the menu already shows.
+    static func parseByAPIKey(
+        amountData: Data,
+        costData: Data,
+        now: Date = Date(),
+        calendar: Calendar = .current,
+        rangeStart: Date? = nil,
+        rangeEnd: Date? = nil) throws -> DeepSeekUsageSummary
+    {
+        let (amount, cost) = try self.decodeByAPIKeyPayloads(amountData: amountData, costData: costData)
+
+        let start = rangeStart ?? calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now)) ?? now
+        let end = rangeEnd ?? calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) ?? now
+        let startSeconds = Int(start.timeIntervalSince1970)
+        let endSeconds = Int(end.timeIntervalSince1970)
+
+        var dayAmounts: [String: [String: [DeepSeekUsageItem]]] = [:]
+        var categoryTotals: [DeepSeekUsageCategory: Int] = [:]
+        var modelTokens: [String: Int] = [:]
+        var apiKeyIDs = Set<String>()
+
+        for series in amount.data?.bizData?.series ?? [] {
+            if let id = series.apiKey?.id {
+                apiKeyIDs.insert(id)
+            }
+            let model = series.model ?? "unknown"
+            for bucket in series.buckets ?? [] where bucket.time >= startSeconds && bucket.time < endSeconds {
+                let date = self.dayString(fromUnix: bucket.time, calendar: calendar)
+                var items: [DeepSeekUsageItem] = []
+                for (type, scalar) in bucket.usage ?? [:] {
+                    items.append(DeepSeekUsageItem(type: type, amount: scalar.value))
+                    let category = DeepSeekUsageCategory(rawValue: type)
+                    let value = self.parseTokenAmount(scalar.value)
+                    if category.isCounter {
+                        continue
+                    }
+                    categoryTotals[category, default: 0] += value
+                    modelTokens[model, default: 0] += value
+                }
+                let existing = dayAmounts[date]?[model] ?? []
+                var merged = existing
+                merged.append(contentsOf: items)
+                var models = dayAmounts[date] ?? [:]
+                models[model] = merged
+                dayAmounts[date] = models
+            }
+        }
+
+        // The Platform includes separately reported tool calls in its API-request total.
+        var dayFunctionRequests: [String: Int] = [:]
+        for series in amount.data?.bizData?.functionSeries ?? [] {
+            for bucket in series.buckets ?? [] where bucket.time >= startSeconds && bucket.time < endSeconds {
+                let calls = self.parseTokenAmount(bucket.usage?["FUNCTION_CALL"]?.value)
+                guard calls > 0 else { continue }
+                let date = self.dayString(fromUnix: bucket.time, calendar: calendar)
+                dayFunctionRequests[date, default: 0] += calls
+            }
+        }
+
+        var dayCosts: [String: Double] = [:]
+        var modelCosts = ModelCostTotals()
+        let costBlocks = cost.data?.bizData?.data ?? []
+        let selectedBlock = self.preferredCostBlock(costBlocks)
+        let currency = selectedBlock?.currency?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "CNY"
+        for series in selectedBlock?.series ?? [] {
+            if let id = series.apiKey?.id {
+                apiKeyIDs.insert(id)
+            }
+            guard let buckets = series.buckets else {
+                modelCosts.add(nil, model: series.model)
+                continue
+            }
+            for bucket in buckets where bucket.time >= startSeconds && bucket.time < endSeconds {
+                let date = self.dayString(fromUnix: bucket.time, calendar: calendar)
+                let amount = bucket.cost.flatMap { Double($0.value) }
+                dayCosts[date, default: 0] += amount ?? 0
+                modelCosts.add(amount, model: series.model)
+            }
+        }
+
+        let todayString = AggregationContext.dayString(now, calendar: calendar)
+        var periodTokens = 0
+        var periodRequests = 0
+        var daily: [DeepSeekDailyUsage] = []
+        let dates = Set(dayAmounts.keys).union(dayCosts.keys).union(dayFunctionRequests.keys)
+        for date in dates.sorted() {
+            var tokens = 0
+            var requests = dayFunctionRequests[date, default: 0]
+            if let amounts = dayAmounts[date] {
+                for items in amounts.values {
+                    for item in items {
+                        let category = DeepSeekUsageCategory(rawValue: item.type ?? "")
+                        if category == .request {
+                            requests += self.parseTokenAmount(item.amount)
+                        } else if !category.isCounter {
+                            tokens += self.parseTokenAmount(item.amount)
+                        }
+                    }
+                }
+            }
+            periodTokens += tokens
+            periodRequests += requests
+            daily.append(DeepSeekDailyUsage(
+                date: date,
+                totalTokens: tokens,
+                cost: dayCosts[date],
+                requestCount: requests))
+        }
+
+        let breakdown = [
+            DeepSeekUsageCategory.promptCacheHitToken,
+            .promptCacheMissToken,
+            .responseToken,
+        ].map { category in
+            DeepSeekCategoryBreakdown(category: category, tokens: categoryTotals[category] ?? 0, cost: nil)
+        }
+        let topModel = modelTokens.max {
+            if $0.value == $1.value {
+                return $0.key > $1.key
+            }
+            return $0.value < $1.value
+        }?.key
+
+        let today = daily.first { $0.date == todayString }
+        return DeepSeekUsageSummary(
+            todayTokens: today?.totalTokens ?? 0,
+            currentMonthTokens: periodTokens,
+            todayCost: dayCosts[todayString],
+            currentMonthCost: dayCosts.values.reduce(0, +),
+            requestCount: today?.requestCount ?? 0,
+            currentMonthRequestCount: periodRequests,
+            topModel: topModel,
+            categoryBreakdown: breakdown,
+            daily: daily,
+            currency: currency,
+            modelCosts: modelCosts.values,
+            apiKeyCount: apiKeyIDs.count,
+            period: .last30Days,
+            updatedAt: now)
+    }
+
+    private static func decodeByAPIKeyPayloads(amountData: Data, costData: Data) throws
+        -> (ByAPIKeyAmountPayload, ByAPIKeyCostPayload)
+    {
+        let amount: ByAPIKeyAmountPayload
+        let cost: ByAPIKeyCostPayload
+        do {
+            amount = try JSONDecoder().decode(ByAPIKeyAmountPayload.self, from: amountData)
+        } catch {
+            throw DeepSeekUsageError.parseFailed("amount: \(self.decodingFailureDescription(error))")
+        }
+        do {
+            cost = try JSONDecoder().decode(ByAPIKeyCostPayload.self, from: costData)
+        } catch {
+            throw DeepSeekUsageError.parseFailed("cost: \(self.decodingFailureDescription(error))")
+        }
+        for (code, field) in [
+            (amount.code, "amount code"),
+            (cost.code, "cost code"),
+            (amount.data?.bizCode, "amount biz_code"),
+            (cost.data?.bizCode, "cost biz_code"),
+        ] {
+            try self.validateResponseCode(code, field: field)
+        }
+        guard amount.data?.bizData != nil else {
+            throw DeepSeekUsageError.parseFailed("Missing amount biz_data")
+        }
+        guard cost.data?.bizData != nil else {
+            throw DeepSeekUsageError.parseFailed("Missing cost biz_data")
+        }
+
+        return (amount, cost)
+    }
+
+    private static func preferredCostBlock(_ blocks: [ByAPIKeyCostCurrency]) -> ByAPIKeyCostCurrency? {
+        func spend(_ block: ByAPIKeyCostCurrency) -> Double {
+            (block.series ?? []).reduce(0) { total, series in
+                total + (series.buckets ?? []).reduce(0) { $0 + ($1.cost.flatMap { Double($0.value) } ?? 0) }
+            }
+        }
+        return blocks.first { $0.currency == "USD" && spend($0) > 0 }
+            ?? blocks.first { spend($0) > 0 }
+            ?? blocks.first { $0.currency == "USD" }
+            ?? blocks.first
+    }
+
+    private static func dayString(fromUnix time: Int, calendar: Calendar) -> String {
+        self.AggregationContext.dayString(Date(timeIntervalSince1970: TimeInterval(time)), calendar: calendar)
+    }
+}
+
+extension String {
+    fileprivate var nilIfEmpty: String? {
+        self.isEmpty ? nil : self
+    }
+}
+
+private struct ByAPIKeyAmountPayload: Decodable {
+    let code: Int?
+    let data: ByAPIKeyAmountData?
+}
+
+private struct ByAPIKeyAmountData: Decodable {
+    let bizCode: Int?
+    let bizData: ByAPIKeyAmountBiz?
+    enum CodingKeys: String, CodingKey { case bizCode = "biz_code"; case bizData = "biz_data" }
+}
+
+private struct ByAPIKeyAmountBiz: Decodable {
+    let series: [ByAPIKeyAmountSeries]?
+    let functionSeries: [ByAPIKeyAmountSeries]?
+
+    enum CodingKeys: String, CodingKey {
+        case series
+        case functionSeries = "function_series"
+    }
+}
+
+private struct ByAPIKeyAmountSeries: Decodable {
+    let apiKey: ByAPIKeyIdentity?
+    let model: String?
+    let buckets: [ByAPIKeyAmountBucket]?
+    enum CodingKeys: String, CodingKey { case apiKey = "api_key"; case model, buckets }
+}
+
+private struct ByAPIKeyAmountBucket: Decodable {
+    let time: Int
+    let usage: [String: ByAPIKeyScalar]?
+}
+
+private struct ByAPIKeyCostPayload: Decodable {
+    let code: Int?
+    let data: ByAPIKeyCostData?
+}
+
+private struct ByAPIKeyCostData: Decodable {
+    let bizCode: Int?
+    let bizData: ByAPIKeyCostBiz?
+    enum CodingKeys: String, CodingKey { case bizCode = "biz_code"; case bizData = "biz_data" }
+}
+
+private struct ByAPIKeyCostBiz: Decodable {
+    let data: [ByAPIKeyCostCurrency]?
+}
+
+private struct ByAPIKeyCostCurrency: Decodable {
+    let currency: String?
+    let series: [ByAPIKeyCostSeries]?
+}
+
+private struct ByAPIKeyCostSeries: Decodable {
+    let apiKey: ByAPIKeyIdentity?
+    let model: String?
+    let buckets: [ByAPIKeyCostBucket]?
+    enum CodingKeys: String, CodingKey { case apiKey = "api_key"; case model, buckets }
+}
+
+private struct ByAPIKeyCostBucket: Decodable {
+    let time: Int
+    let cost: ByAPIKeyScalar?
+}
+
+private struct ByAPIKeyIdentity: Decodable {
+    let name: String?
+    let trackingID: String?
+    enum CodingKeys: String, CodingKey { case name; case trackingID = "tracking_id" }
+
+    init(from decoder: Decoder) throws {
+        if let trackingID = try? decoder.singleValueContainer().decode(String.self) {
+            self.trackingID = trackingID
+            self.name = nil
+        } else {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.trackingID = try container.decodeIfPresent(String.self, forKey: .trackingID)
+            self.name = try container.decodeIfPresent(String.self, forKey: .name)
+        }
+    }
+
+    var id: String {
+        let tracking = self.trackingID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !tracking.isEmpty {
+            return tracking
+        }
+        let name = self.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "unknown" : name
+    }
+}
+
+private struct ByAPIKeyScalar: Decodable {
+    let value: String
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self.value = "0"
+        } else if let string = try? container.decode(String.self) {
+            self.value = string
+        } else if let int = try? container.decode(Int.self) {
+            self.value = String(int)
+        } else if let double = try? container.decode(Double.self) {
+            self.value = String(double)
+        } else {
+            throw DecodingError.typeMismatch(
+                String.self,
+                .init(codingPath: decoder.codingPath, debugDescription: "Expected a scalar usage value"))
+        }
     }
 }

@@ -1,30 +1,35 @@
-import CodexBarMacroSupport
 import Foundation
 
-#if os(macOS)
-import SweetCookieKit
-#endif
-
-@ProviderDescriptorRegistration
-@ProviderDescriptorDefinition
 public enum AlibabaCodingPlanProviderDescriptor {
-    static func makeDescriptor() -> ProviderDescriptor {
-        #if os(macOS)
-        let browserOrder: BrowserCookieImportOrder = [
-            .chrome,
-            .chromeBeta,
-            .brave,
-            .edge,
-            .arc,
-            .firefox,
-            .safari,
-        ]
-        #else
-        let browserOrder: BrowserCookieImportOrder? = nil
-        #endif
+    public static let descriptor: ProviderDescriptor = Self.makeDescriptor()
+    private static let credentials = ProviderCredentialAdapter.apiKey(
+        environmentKey: AlibabaCodingPlanSettingsReader.apiTokenKey,
+        resolve: AlibabaCodingPlanSettingsReader.apiToken,
+        usesRegion: true,
+        configValidator: ProviderCredentialAdapter.regionValidator(
+            displayName: "Alibaba Coding Plan",
+            isValid: { AlibabaCodingPlanAPIRegion(rawValue: $0) != nil }))
 
-        return ProviderDescriptor(
+    static func makeDescriptor() -> ProviderDescriptor {
+        ProviderDescriptor(
             id: .alibaba,
+            settingsSection: .init(
+                AlibabaCodingPlanProviderSettingsKey.self,
+                cookieSettings: { settings in
+                    CookieProviderSettings(
+                        cookieSource: settings.cookieSource,
+                        manualCookieHeader: settings.manualCookieHeader)
+                },
+                credentialSettings: { context in
+                    let settings = context.cookieSettings(for: .alibaba)
+                    let region = context.config?.sanitizedRegion
+                        .flatMap(AlibabaCodingPlanAPIRegion.init(rawValue:)) ?? .international
+                    return AlibabaCodingPlanProviderSettings(
+                        cookieSource: settings.cookieSource,
+                        manualCookieHeader: settings.manualCookieHeader,
+                        apiRegion: region)
+                }),
+            credentials: self.credentials,
             metadata: ProviderMetadata(
                 id: .alibaba,
                 displayName: "Alibaba",
@@ -39,17 +44,31 @@ public enum AlibabaCodingPlanProviderDescriptor {
                 defaultEnabled: false,
                 isPrimaryProvider: false,
                 usesAccountFallback: false,
-                browserCookieOrder: browserOrder,
+                sharePlanLabels: [
+                    "lite": "Lite", "coding plan lite": "Lite", "pro": "Pro", "active pro": "Pro",
+                    "alibaba coding plan pro": "Pro", "starter": "Starter", "enterprise": "Enterprise",
+                ],
+                debugLogUnavailableMessage: "Alibaba Coding Plan debug log not yet implemented",
+                browserCookieOrder: ProviderBrowserCookieDefaults.defaultImportOrder,
                 dashboardURL: AlibabaCodingPlanAPIRegion.international.dashboardURL.absoluteString,
                 statusPageURL: nil,
                 statusLinkURL: "https://status.aliyun.com"),
             branding: ProviderBranding(
-                iconStyle: .alibaba,
+                iconStyle: .init(provider: .alibaba),
                 iconResourceName: "ProviderIcon-alibaba",
-                color: ProviderColor(red: 1.0, green: 106 / 255, blue: 0)),
+                color: ProviderColor(red: 1.0, green: 106 / 255, blue: 0),
+                confettiPalette: [
+                    ProviderColor(hex: 0xFF6A00),
+                    ProviderColor(hex: 0x111111),
+                    ProviderColor(hex: 0xFFFFFF),
+                ]),
             tokenCost: ProviderTokenCostConfig(
                 supportsTokenCost: false,
                 noDataMessage: { "Alibaba Coding Plan cost summary is not supported." }),
+            pace: .calendarMonthResetWindow,
+            presentation: ProviderUsagePresentation(
+                primaryBindingQuotaLanes: [.secondary, .tertiary],
+                menuCard: ProviderMenuCardPresentation(showsPrimaryBalanceDescription: true)),
             fetchPlan: ProviderFetchPlan(
                 sourceModes: [.auto, .web, .api],
                 pipeline: ProviderFetchPipeline(resolveStrategies: self.resolveStrategies)),
@@ -65,7 +84,7 @@ public enum AlibabaCodingPlanProviderDescriptor {
             return [AlibabaCodingPlanWebFetchStrategy()]
         case .api:
             return [AlibabaCodingPlanAPIFetchStrategy()]
-        case .cli, .oauth:
+        case .cli, .oauth, .statusline:
             return []
         case .auto:
             break
@@ -240,11 +259,11 @@ struct AlibabaCodingPlanAPIFetchStrategy: ProviderFetchStrategy {
     let kind: ProviderFetchKind = .apiToken
 
     func isAvailable(_ context: ProviderFetchContext) async -> Bool {
-        Self.resolveToken(environment: context.env) != nil
+        ProviderTokenResolver.token(for: .alibaba, environment: context.env) != nil
     }
 
     func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        guard let apiKey = Self.resolveToken(environment: context.env) else {
+        guard let apiKey = ProviderTokenResolver.token(for: .alibaba, environment: context.env) else {
             throw AlibabaCodingPlanSettingsError.missingToken
         }
         let region = context.settings?.alibaba?.apiRegion ?? .international
@@ -255,13 +274,5 @@ struct AlibabaCodingPlanAPIFetchStrategy: ProviderFetchStrategy {
         return self.makeResult(
             usage: usage.toUsageSnapshot(),
             sourceLabel: "api")
-    }
-
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
-    }
-
-    private static func resolveToken(environment: [String: String]) -> String? {
-        ProviderTokenResolver.alibabaToken(environment: environment)
     }
 }

@@ -48,7 +48,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: projection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -103,38 +102,49 @@ struct MenuCardModelCodexProjectionTests {
                 dashboardRequiresLogin: false,
                 now: now))
 
-        let model = UsageMenuCardView.Model.make(.init(
-            provider: .codex,
-            metadata: metadata,
-            snapshot: snapshot,
-            codexProjection: projection,
-            credits: nil,
-            creditsError: nil,
-            dashboard: nil,
-            dashboardError: nil,
-            tokenSnapshot: nil,
-            tokenError: nil,
-            account: AccountInfo(email: "user@example.com", plan: "Pro"),
-            isRefreshing: false,
-            lastError: nil,
-            usageBarsShowUsed: false,
-            resetTimeDisplayStyle: .countdown,
-            tokenCostUsageEnabled: false,
-            showOptionalCreditsAndExtraUsage: true,
-            hidePersonalInfo: false,
-            quotaWarningThresholds: [.session: [], .weekly: []],
-            workDaysPerWeek: 5,
-            now: now))
+        func makeModel(appearance: WorkdayTickAppearance) -> UsageMenuCardView.Model {
+            UsageMenuCardView.Model.make(.init(
+                provider: .codex,
+                metadata: metadata,
+                snapshot: snapshot,
+                codexProjection: projection,
+                credits: nil,
+                creditsError: nil,
+                dashboardError: nil,
+                tokenSnapshot: nil,
+                tokenError: nil,
+                account: AccountInfo(email: "user@example.com", plan: "Pro"),
+                isRefreshing: false,
+                lastError: nil,
+                usageBarsShowUsed: false,
+                resetTimeDisplayStyle: .countdown,
+                tokenCostUsageEnabled: false,
+                showOptionalCreditsAndExtraUsage: true,
+                hidePersonalInfo: false,
+                quotaWarningThresholds: [.session: [], .weekly: []],
+                workDaysPerWeek: 5,
+                workdayTickAppearance: appearance,
+                now: now))
+        }
+
+        let model = makeModel(appearance: .highContrast)
 
         let weekly = try #require(model.metrics.first { $0.id == "secondary" })
-        #expect(weekly.warningMarkerPercents == [20.0, 40.0, 60.0, 80.0])
+        #expect(weekly.warningMarkerPercents.isEmpty)
+        #expect(weekly.workdayMarkerPercents == [20.0, 40.0, 60.0, 80.0])
+        #expect(weekly.workdayTickAppearance == .highContrast)
 
         let session = try #require(model.metrics.first { $0.id == "primary" })
         #expect(session.warningMarkerPercents.isEmpty)
+
+        let hiddenModel = makeModel(appearance: .hidden)
+        let hiddenWeekly = try #require(hiddenModel.metrics.first { $0.id == "secondary" })
+        #expect(hiddenWeekly.workdayMarkerPercents.isEmpty)
+        #expect(hiddenWeekly.workdayTickAppearance == .hidden)
     }
 
     @Test
-    func `codex weekly lane workday markers merge with quota warning markers`() throws {
+    func `codex weekly lane keeps workday and quota warning markers separate`() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let metadata = try #require(ProviderDefaults.metadata[.codex])
         let identity = ProviderIdentitySnapshot(
@@ -176,7 +186,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: projection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -193,7 +202,8 @@ struct MenuCardModelCodexProjectionTests {
             now: now))
 
         let weekly = try #require(model.metrics.first { $0.id == "secondary" })
-        #expect(weekly.warningMarkerPercents == [20.0, 40.0, 50.0, 60.0, 80.0])
+        #expect(weekly.warningMarkerPercents == [50.0])
+        #expect(weekly.workdayMarkerPercents == [20.0, 40.0, 60.0, 80.0])
     }
 
     @Test
@@ -239,7 +249,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: projection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -256,7 +265,8 @@ struct MenuCardModelCodexProjectionTests {
             now: now))
 
         let weekly = try #require(model.metrics.first { $0.id == "secondary" })
-        #expect(weekly.warningMarkerPercents == [20.0, 40.0, 60.0, 80.0])
+        #expect(weekly.warningMarkerPercents.isEmpty)
+        #expect(weekly.workdayMarkerPercents == [20.0, 40.0, 60.0, 80.0])
     }
 
     @Test
@@ -281,7 +291,6 @@ struct MenuCardModelCodexProjectionTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -299,7 +308,7 @@ struct MenuCardModelCodexProjectionTests {
         #expect(model.metrics.isEmpty)
         #expect(model.subtitleStyle == .info)
         #expect(!model.subtitleText.contains("Found sessions"))
-        #expect(model.planText == "Pro 20x")
+        #expect(model.planText == "Pro")
     }
 
     @Test
@@ -324,7 +333,6 @@ struct MenuCardModelCodexProjectionTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -341,7 +349,7 @@ struct MenuCardModelCodexProjectionTests {
         #expect(model.placeholder == nil)
         #expect(model.subtitleStyle == .error)
         #expect(model.subtitleText == "Codex connection failed: timed out.")
-        #expect(model.planText == "Pro 20x")
+        #expect(model.planText == "Pro")
     }
 
     @Test
@@ -355,7 +363,6 @@ struct MenuCardModelCodexProjectionTests {
             snapshot: nil,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -373,7 +380,7 @@ struct MenuCardModelCodexProjectionTests {
         #expect(model.subtitleStyle == .info)
         #expect(!model.subtitleText.contains("Found sessions"))
         #expect(model.email == "user@example.com")
-        #expect(model.planText == "Pro 20x")
+        #expect(model.planText == "Pro")
     }
 
     @Test
@@ -387,7 +394,6 @@ struct MenuCardModelCodexProjectionTests {
             snapshot: nil,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -461,7 +467,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: codexProjection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -481,8 +486,9 @@ struct MenuCardModelCodexProjectionTests {
         #expect(model.metrics.contains { $0.title == "Code review" && $0.percent == 27 })
     }
 
-    @Test
-    func `shows code review metric when dashboard present`() throws {
+    @Test(arguments: [false, true])
+    @MainActor
+    func `code review tint follows dashboard refresh outcome`(dashboardRefreshFailed: Bool) throws {
         let now = Date()
         let identity = ProviderIdentitySnapshot(
             providerID: .codex,
@@ -517,7 +523,7 @@ struct MenuCardModelCodexProjectionTests {
                 liveCredits: nil,
                 rawCreditsError: nil,
                 liveDashboard: dashboard,
-                rawDashboardError: nil,
+                rawDashboardError: dashboardRefreshFailed ? "Dashboard failed" : nil,
                 dashboardAttachmentAuthorized: true,
                 dashboardRequiresLogin: false,
                 now: now))
@@ -528,13 +534,14 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: codexProjection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
             account: AccountInfo(email: "codex@example.com", plan: nil),
             isRefreshing: false,
-            lastError: nil,
+            lastError: "Quota failed",
+            quotaRefreshFailed: true,
+            dashboardRefreshFailed: dashboardRefreshFailed,
             usageBarsShowUsed: false,
             resetTimeDisplayStyle: .countdown,
             tokenCostUsageEnabled: false,
@@ -545,6 +552,16 @@ struct MenuCardModelCodexProjectionTests {
         #expect(model.metrics.contains { $0.title == "Code review" && $0.percent == 73 })
         let codeReviewMetric = model.metrics.first { $0.id == "code-review" }
         #expect(codeReviewMetric?.resetText?.contains("Resets") == true)
+        let metric = try #require(codeReviewMetric)
+        let row = MetricRow(
+            metric: metric,
+            layoutMetric: metric,
+            title: metric.title,
+            progressColor: model.progressColor,
+            isRetainedMeasurement: model.showsRetainedMeasurement)
+        let expectedTint = dashboardRefreshFailed
+            ? UsageMenuCardView.Model.staleProgressColor : model.progressColor
+        #expect(row.barTint == expectedTint)
     }
 
     @Test
@@ -586,7 +603,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: codexProjection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -667,7 +683,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: projection,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -693,8 +708,8 @@ struct MenuCardModelCodexProjectionTests {
         #expect(sparkWeekly.percent == 0)
         #expect(sparkWeekly.percentLabel == "0% left")
         #expect(sparkWeekly.resetText != nil)
-        #expect(sparkWeekly.detailLeftText == "86% in deficit")
-        #expect(sparkWeekly.detailRightText == "Runs out now")
+        #expect(sparkWeekly.detailLeftText == nil)
+        #expect(sparkWeekly.detailRightText == nil)
         // Spark trails the core session/weekly lanes rather than replacing them.
         let sparkIndex = try #require(model.metrics.firstIndex { $0.id == "codex-spark" })
         let sparkWeeklyIndex = try #require(model.metrics.firstIndex { $0.id == "codex-spark-weekly" })
@@ -738,7 +753,6 @@ struct MenuCardModelCodexProjectionTests {
             codexProjection: codexProjection,
             credits: CreditsSnapshot(remaining: 12, events: [], updatedAt: now),
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -756,7 +770,76 @@ struct MenuCardModelCodexProjectionTests {
     }
 
     @Test
-    func `hides codex spark extra metric when showOptionalCreditsAndExtraUsage is false`() throws {
+    func `codex card titles follow window duration instead of slot position`() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let metadata = try #require(ProviderDefaults.metadata[.codex])
+        let snapshot = UsageSnapshot(
+            primary: RateWindow(
+                usedPercent: 55,
+                windowMinutes: 43200,
+                resetsAt: now.addingTimeInterval(24 * 86400),
+                resetDescription: nil),
+            secondary: RateWindow(
+                usedPercent: 5,
+                windowMinutes: 10080,
+                resetsAt: now.addingTimeInterval(6 * 86400),
+                resetDescription: nil),
+            tertiary: nil,
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .codex,
+                accountEmail: "user@example.com",
+                accountOrganization: nil,
+                loginMethod: "Pro"))
+        let projection = CodexConsumerProjection.make(
+            surface: .liveCard,
+            context: CodexConsumerProjection.Context(
+                snapshot: snapshot,
+                rawUsageError: nil,
+                liveCredits: nil,
+                rawCreditsError: nil,
+                liveDashboard: nil,
+                rawDashboardError: nil,
+                dashboardAttachmentAuthorized: false,
+                dashboardRequiresLogin: false,
+                now: now))
+
+        let model = UsageMenuCardView.Model.make(.init(
+            provider: .codex,
+            metadata: metadata,
+            snapshot: snapshot,
+            codexProjection: projection,
+            credits: nil,
+            creditsError: nil,
+            dashboardError: nil,
+            tokenSnapshot: nil,
+            tokenError: nil,
+            account: AccountInfo(email: "user@example.com", plan: "Pro"),
+            isRefreshing: false,
+            lastError: nil,
+            usageBarsShowUsed: false,
+            resetTimeDisplayStyle: .countdown,
+            tokenCostUsageEnabled: false,
+            showOptionalCreditsAndExtraUsage: true,
+            codexSparkUsageVisible: false,
+            hidePersonalInfo: false,
+            now: now))
+
+        #expect(model.metrics.map(\.title) == ["Monthly", "Weekly"])
+        #expect(model.metrics.map(\.id) == ["monthly", "secondary"])
+        let monthly = try #require(model.metrics.first { $0.id == "monthly" })
+        #expect(monthly.detailLeftText == nil)
+        #expect(monthly.detailRightText == nil)
+        #expect(monthly.warningMarkerPercents.isEmpty)
+        #expect(monthly.resetText != nil)
+        #expect(monthly.dailyTargetText != nil)
+        #expect(model.metrics.first { $0.id == "secondary" }?.dailyTargetText == nil)
+    }
+}
+
+struct MenuCardModelCodexSparkVisibilityTests {
+    @Test
+    func `codex spark visibility hides only spark metrics`() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let metadata = try #require(ProviderDefaults.metadata[.codex])
         let identity = ProviderIdentitySnapshot(
@@ -793,6 +876,14 @@ struct MenuCardModelCodexProjectionTests {
                         windowMinutes: 10080,
                         resetsAt: now.addingTimeInterval(6 * 24 * 60 * 60),
                         resetDescription: nil)),
+                NamedRateWindow(
+                    id: "codex-other-limit",
+                    title: "Other Codex limit",
+                    window: RateWindow(
+                        usedPercent: 25,
+                        windowMinutes: 1440,
+                        resetsAt: now.addingTimeInterval(12 * 60 * 60),
+                        resetDescription: nil)),
             ],
             updatedAt: now,
             identity: identity)
@@ -801,7 +892,7 @@ struct MenuCardModelCodexProjectionTests {
             context: CodexConsumerProjection.Context(
                 snapshot: snapshot,
                 rawUsageError: nil,
-                liveCredits: nil,
+                liveCredits: CreditsSnapshot(remaining: 12, events: [], updatedAt: now),
                 rawCreditsError: nil,
                 liveDashboard: nil,
                 rawDashboardError: nil,
@@ -814,9 +905,36 @@ struct MenuCardModelCodexProjectionTests {
             metadata: metadata,
             snapshot: snapshot,
             codexProjection: projection,
-            credits: nil,
+            credits: CreditsSnapshot(remaining: 12, events: [], updatedAt: now),
             creditsError: nil,
-            dashboard: nil,
+            dashboardError: nil,
+            tokenSnapshot: nil,
+            tokenError: nil,
+            account: AccountInfo(email: "user@example.com", plan: "Pro"),
+            isRefreshing: false,
+            lastError: nil,
+            usageBarsShowUsed: false,
+            resetTimeDisplayStyle: .countdown,
+            tokenCostUsageEnabled: false,
+            showOptionalCreditsAndExtraUsage: true,
+            codexSparkUsageVisible: false,
+            hidePersonalInfo: false,
+            now: now))
+
+        #expect(!model.metrics.contains { $0.id == "codex-spark" })
+        #expect(!model.metrics.contains { $0.id == "codex-spark-weekly" })
+        #expect(model.metrics.contains { $0.id == "primary" })
+        #expect(model.metrics.contains { $0.id == "secondary" })
+        #expect(model.metrics.contains { $0.id == "codex-other-limit" })
+        #expect(model.creditsText != nil)
+
+        let globalOffModel = UsageMenuCardView.Model.make(.init(
+            provider: .codex,
+            metadata: metadata,
+            snapshot: snapshot,
+            codexProjection: projection,
+            credits: CreditsSnapshot(remaining: 12, events: [], updatedAt: now),
+            creditsError: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -827,12 +945,13 @@ struct MenuCardModelCodexProjectionTests {
             resetTimeDisplayStyle: .countdown,
             tokenCostUsageEnabled: false,
             showOptionalCreditsAndExtraUsage: false,
+            codexSparkUsageVisible: true,
             hidePersonalInfo: false,
             now: now))
 
-        #expect(!model.metrics.contains { $0.id == "codex-spark" })
-        #expect(!model.metrics.contains { $0.id == "codex-spark-weekly" })
-        #expect(model.metrics.contains { $0.id == "primary" })
-        #expect(model.metrics.contains { $0.id == "secondary" })
+        #expect(!globalOffModel.metrics.contains { $0.id == "codex-spark" })
+        #expect(!globalOffModel.metrics.contains { $0.id == "codex-spark-weekly" })
+        #expect(!globalOffModel.metrics.contains { $0.id == "codex-other-limit" })
+        #expect(globalOffModel.creditsText == nil)
     }
 }

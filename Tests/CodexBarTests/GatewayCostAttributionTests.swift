@@ -44,7 +44,7 @@ import Testing
             fileURL: file,
             range: range,
             providerFilter: filter)
-        return result.days.values.flatMap { $0.keys }.sorted()
+        return Set(result.rows.map(\.model)).sorted()
     }
 
     @Test func `claude scan no longer absorbs GLM turns`() throws {

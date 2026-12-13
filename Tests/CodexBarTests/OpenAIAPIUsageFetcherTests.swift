@@ -4,7 +4,7 @@ import Testing
 
 struct OpenAIAPIUsageFetcherTests {
     @Test
-    func `parses admin costs and completions usage into daily summaries`() throws {
+    func `parses admin costs and completions usage into daily summaries`() async throws {
         let now = Date(timeIntervalSince1970: 1_700_179_200)
         let costs = """
         {
@@ -57,7 +57,9 @@ struct OpenAIAPIUsageFetcherTests {
                   "object": "organization.usage.completions.result",
                   "input_tokens": 1000,
                   "input_cached_tokens": 250,
+                  "input_audio_tokens": 100,
                   "output_tokens": 500,
+                  "output_audio_tokens": 50,
                   "num_model_requests": 7,
                   "model": "gpt-5.2"
                 },
@@ -90,7 +92,7 @@ struct OpenAIAPIUsageFetcherTests {
         }
         """
 
-        let snapshot = try OpenAIAPIUsageFetcher._parseSnapshotForTesting(
+        let snapshot = try await Self.pluginSnapshot(
             costs: Data(costs.utf8),
             completions: Data(completions.utf8),
             now: now,
@@ -111,6 +113,34 @@ struct OpenAIAPIUsageFetcherTests {
         #expect(snapshot.topModels.first?.totalTokens == 1800)
     }
 
+    @Test(arguments: ["NaN", "Infinity", "-Infinity", "1e309", "-1e309"])
+    func `rejects nonfinite cost strings`(value: String) async {
+        let costs = """
+        {
+          "data": [{
+            "start_time": 1700000000,
+            "end_time": 1700086400,
+            "results": [{ "amount": { "value": "\(value)", "currency": "usd" } }]
+          }],
+          "has_more": false,
+          "next_page": null
+        }
+        """
+        let completions = #"{"data":[],"has_more":false,"next_page":null}"#
+
+        do {
+            _ = try await Self.pluginSnapshot(
+                costs: Data(costs.utf8),
+                completions: Data(completions.utf8),
+                now: Date(timeIntervalSince1970: 1_700_179_200))
+            Issue.record("Expected a costs parse failure.")
+        } catch let error as ProviderFetchClassifiedError {
+            #expect(error.kind == .parseFailure)
+        } catch {
+            Issue.record("Expected ProviderFetchClassifiedError, got \(error).")
+        }
+    }
+
     @Test
     func `admin usage fetch pages long history within endpoint bucket limit`() async throws {
         let now = Date(timeIntervalSince1970: 1_700_179_200)
@@ -124,10 +154,8 @@ struct OpenAIAPIUsageFetcherTests {
             return (emptyPage, response)
         }
 
-        let snapshot = try await OpenAIAPIUsageFetcher.fetchUsage(
+        let snapshot = try await Self.fetchUsage(
             apiKey: "sk-test",
-            costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-            completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
             session: transport,
             now: now,
             historyDays: 90)
@@ -160,11 +188,10 @@ struct OpenAIAPIUsageFetcherTests {
             return (emptyPage, response)
         }
 
-        let snapshot = try await OpenAIAPIUsageFetcher.fetchUsage(
+        let snapshot = try await Self.fetchUsage(
             apiKey: "sk-test",
             projectID: " proj_abc ",
-            costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-            completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
+
             session: transport,
             now: now,
             historyDays: 1)
@@ -195,11 +222,10 @@ struct OpenAIAPIUsageFetcherTests {
         let now = Date(timeIntervalSince1970: 1_700_179_200)
         let transport = OpenAIAdminUsagePaginationScript()
 
-        let snapshot = try await OpenAIAPIUsageFetcher.fetchUsage(
+        let snapshot = try await Self.fetchUsage(
             apiKey: "sk-test",
             projectID: "proj_abc",
-            costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-            completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
+
             session: transport,
             now: now,
             historyDays: 1)
@@ -225,14 +251,9 @@ struct OpenAIAPIUsageFetcherTests {
     func `admin usage rejects repeated pagination cursor`() async throws {
         let transport = OpenAIAdminUsageRepeatingCursorScript()
 
-        await #expect(throws: OpenAIAPIUsageError.parseFailed(
-            endpoint: "costs",
-            message: "Pagination cursor repeated."))
-        {
-            try await OpenAIAPIUsageFetcher.fetchUsage(
+        await #expect(throws: ProviderFetchClassifiedError.self) {
+            try await Self.fetchUsage(
                 apiKey: "sk-test",
-                costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-                completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
                 session: transport,
                 now: Date(timeIntervalSince1970: 1_700_179_200),
                 historyDays: 1)
@@ -243,14 +264,9 @@ struct OpenAIAPIUsageFetcherTests {
     func `admin usage rejects missing pagination cursor`() async throws {
         let transport = OpenAIAdminUsageMissingCursorScript()
 
-        await #expect(throws: OpenAIAPIUsageError.parseFailed(
-            endpoint: "costs",
-            message: "Pagination cursor missing."))
-        {
-            try await OpenAIAPIUsageFetcher.fetchUsage(
+        await #expect(throws: ProviderFetchClassifiedError.self) {
+            try await Self.fetchUsage(
                 apiKey: "sk-test",
-                costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-                completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
                 session: transport,
                 now: Date(timeIntervalSince1970: 1_700_179_200),
                 historyDays: 1)
@@ -264,23 +280,16 @@ struct OpenAIAPIUsageFetcherTests {
             completions: #"{"object":"page","data":[],"has_more":false,"next_page":null}"#)
 
         do {
-            _ = try await OpenAIAPIUsageFetcher.fetchUsage(
+            _ = try await Self.fetchUsage(
                 apiKey: "sk-test",
-                costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-                completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
                 session: transport,
                 now: Date(timeIntervalSince1970: 1_700_179_200),
                 historyDays: 1)
             Issue.record("Expected costs parse failure.")
-        } catch let error as OpenAIAPIUsageError {
-            guard case let .parseFailed(endpoint, message) = error else {
-                Issue.record("Expected parse failure, got \(error).")
-                return
-            }
-            #expect(endpoint == "costs")
-            #expect(message.contains("data"))
+        } catch let error as ProviderFetchClassifiedError {
+            #expect(error.kind == .parseFailure)
         } catch {
-            Issue.record("Expected OpenAIAPIUsageError, got \(error).")
+            Issue.record("Expected ProviderFetchClassifiedError, got \(error).")
         }
     }
 
@@ -291,23 +300,16 @@ struct OpenAIAPIUsageFetcherTests {
             completions: #"{"object":"page","data":[],"next_page":null}"#)
 
         do {
-            _ = try await OpenAIAPIUsageFetcher.fetchUsage(
+            _ = try await Self.fetchUsage(
                 apiKey: "sk-test",
-                costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-                completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
                 session: transport,
                 now: Date(timeIntervalSince1970: 1_700_179_200),
                 historyDays: 1)
             Issue.record("Expected completions parse failure.")
-        } catch let error as OpenAIAPIUsageError {
-            guard case let .parseFailed(endpoint, message) = error else {
-                Issue.record("Expected parse failure, got \(error).")
-                return
-            }
-            #expect(endpoint == "completions")
-            #expect(message.contains("missing"))
+        } catch let error as ProviderFetchClassifiedError {
+            #expect(error.kind == .parseFailure)
         } catch {
-            Issue.record("Expected OpenAIAPIUsageError, got \(error).")
+            Issue.record("Expected ProviderFetchClassifiedError, got \(error).")
         }
     }
 
@@ -340,14 +342,11 @@ struct OpenAIAPIUsageFetcherTests {
         """.utf8)
         let transport = OpenAIAdminUsageRetryScript(costs: emptyPage, completions: completions)
 
-        let snapshot = try await OpenAIAPIUsageFetcher.fetchUsage(
+        let snapshot = try await Self.fetchUsage(
             apiKey: "sk-test",
-            costsURL: #require(URL(string: "https://api.openai.test/v1/organization/costs")),
-            completionsURL: #require(URL(string: "https://api.openai.test/v1/organization/usage/completions")),
             session: transport,
             now: now,
-            historyDays: 1,
-            retryPolicy: ProviderHTTPRetryPolicy(maxRetries: 1, baseDelaySeconds: 0, maxDelaySeconds: 0))
+            historyDays: 1)
 
         #expect(snapshot.latestDay.totalTokens == 15)
         #expect(snapshot.latestDay.requests == 1)
@@ -385,14 +384,16 @@ struct OpenAIAPIUsageFetcherTests {
     }
 
     @Test
-    func `maps project scoped admin usage to cost token snapshot`() {
-        let now = Date(timeIntervalSince1970: 1_700_179_200)
+    func `maps project scoped admin usage to cost token snapshot`() throws {
+        let now = try Self.localNoon(year: 2023, month: 11, day: 17)
+        let firstDay = try Self.localNoon(year: 2023, month: 11, day: 13)
+        let secondDay = try Self.localNoon(year: 2023, month: 11, day: 14)
         let apiUsage = OpenAIAPIUsageSnapshot(
             daily: [
                 OpenAIAPIUsageSnapshot.DailyBucket(
                     day: "2023-11-13",
-                    startTime: now.addingTimeInterval(-86400),
-                    endTime: now,
+                    startTime: firstDay,
+                    endTime: firstDay.addingTimeInterval(86400),
                     costUSD: 2.25,
                     requests: 3,
                     inputTokens: 300,
@@ -411,8 +412,8 @@ struct OpenAIAPIUsageFetcherTests {
                     ]),
                 OpenAIAPIUsageSnapshot.DailyBucket(
                     day: "2023-11-14",
-                    startTime: now,
-                    endTime: now.addingTimeInterval(86400),
+                    startTime: secondDay,
+                    endTime: secondDay.addingTimeInterval(86400),
                     costUSD: 8.5,
                     requests: 42,
                     inputTokens: 1000,
@@ -442,9 +443,11 @@ struct OpenAIAPIUsageFetcherTests {
         #expect(usage.identity?.accountOrganization == "Project: proj_abc")
         #expect(snapshot.historyDays == 7)
         #expect(snapshot.currencyCode == "USD")
-        #expect(snapshot.sessionCostUSD == 8.5)
-        #expect(snapshot.sessionTokens == 1250)
-        #expect(snapshot.sessionRequests == 42)
+        #expect(apiUsage.currentDay.costUSD == 0)
+        #expect(apiUsage.currentDay.totalTokens == 0)
+        #expect(snapshot.sessionCostUSD == 0)
+        #expect(snapshot.sessionTokens == 0)
+        #expect(snapshot.sessionRequests == 0)
         #expect(snapshot.last30DaysCostUSD == 10.75)
         #expect(snapshot.last30DaysTokens == 1750)
         #expect(snapshot.last30DaysRequests == 45)
@@ -455,11 +458,42 @@ struct OpenAIAPIUsageFetcherTests {
         #expect(snapshot.daily[1].modelBreakdowns?.first?.modelName == "gpt-5.2-codex")
     }
 
+    private static func pluginSnapshot(costs: Data, completions: Data, now: Date, historyDays: Int = 30)
+        async throws -> OpenAIAPIUsageSnapshot
+    {
+        try await self.fetchUsage(
+            apiKey: "fixture-key",
+            session: OpenAIAdminUsageOnceFixture(
+                costs: costs,
+                completions: completions),
+            now: now,
+            historyDays: historyDays)
+    }
+
+    private static func fetchUsage(
+        apiKey: String, projectID: String? = nil, session: any ProviderHTTPTransport, now: Date, historyDays: Int)
+        async throws -> OpenAIAPIUsageSnapshot
+    {
+        // These fixtures isolate daily pagination; minute requests have separate cross-engine coverage.
+        var settings = [
+            "OPENAI_HISTORY_DAYS": String(historyDays), "OPENAI_ALLOW_BALANCE_FALLBACK": "0",
+            "OPENAI_LIVE_MINUTES": "0",
+        ]
+        settings["OPENAI_PROJECT_ID"] = projectID
+        let result = try await ProviderPluginRuntime(bundledPlugin: "openai", transport: session)
+            .fetchUsage(settings: settings, secrets: ["OPENAI_API_KEY": apiKey], now: now)
+        return try #require(result.openAIAPIUsage)
+    }
+
     private static func queryValue(_ name: String, in request: URLRequest) -> String? {
         guard let url = request.url,
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else { return nil }
         return components.queryItems?.first(where: { $0.name == name })?.value
+    }
+
+    private static func localNoon(year: Int, month: Int, day: Int) throws -> Date {
+        try #require(Calendar.current.date(from: DateComponents(year: year, month: month, day: day, hour: 12)))
     }
 }
 
@@ -683,5 +717,24 @@ private actor OpenAIAdminUsageRetryScript: ProviderHTTPTransport {
             statusCode: 200,
             httpVersion: "HTTP/1.1",
             headerFields: nil)!)
+    }
+}
+
+private actor OpenAIAdminUsageOnceFixture: ProviderHTTPTransport {
+    let costs: Data
+    let completions: Data
+    var seen: Set<String> = []
+
+    init(costs: Data, completions: Data) {
+        self.costs = costs
+        self.completions = completions
+    }
+
+    func data(for request: URLRequest) throws -> (Data, URLResponse) {
+        let url = try #require(request.url)
+        let data = self.seen.insert(url.path).inserted
+            ? (url.path.contains("/costs") ? self.costs : self.completions)
+            : Data(#"{"data":[],"has_more":false}"#.utf8)
+        return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
     }
 }

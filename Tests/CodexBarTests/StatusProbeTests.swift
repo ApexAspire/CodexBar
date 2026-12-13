@@ -5,68 +5,6 @@ import Testing
 
 struct StatusProbeTests {
     @Test
-    func `parse codex status`() throws {
-        let sample = """
-        Model: gpt
-        Credits: 980 credits
-        5h limit: [#####] 75% left
-        Weekly limit: [##] 25% left
-        """
-        let snap = try CodexStatusProbe.parse(text: sample)
-        #expect(snap.credits == 980)
-        #expect(snap.fiveHourPercentLeft == 75)
-        #expect(snap.weeklyPercentLeft == 25)
-    }
-
-    @Test
-    func `parse codex status with ansi and resets`() throws {
-        let now = try #require(
-            Calendar(identifier: .gregorian).date(from: DateComponents(
-                timeZone: TimeZone.current,
-                year: 2026,
-                month: 11,
-                day: 26,
-                hour: 8,
-                minute: 0)))
-        let sample = """
-        \u{001B}[38;5;245mCredits:\u{001B}[0m 557 credits
-        5h limit: [█████     ] 50% left (resets 09:01)
-        Weekly limit: [███████   ] 85% left (resets 04:01 on 27 Nov)
-        """
-        let snap = try CodexStatusProbe.parse(text: sample, now: now)
-        #expect(snap.credits == 557)
-        #expect(snap.fiveHourPercentLeft == 50)
-        #expect(snap.weeklyPercentLeft == 85)
-        #expect(snap.fiveHourResetsAt == Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 11,
-            day: 26,
-            hour: 9,
-            minute: 1)))
-        #expect(snap.weeklyResetsAt == Calendar(identifier: .gregorian).date(from: DateComponents(
-            timeZone: TimeZone.current,
-            year: 2026,
-            month: 11,
-            day: 27,
-            hour: 4,
-            minute: 1)))
-    }
-
-    @Test
-    func `parse codex status with weekly only line`() throws {
-        let sample = """
-        Model: gpt
-        Credits: 980 credits
-        Weekly limit: [##] 25% left
-        """
-        let snap = try CodexStatusProbe.parse(text: sample)
-        #expect(snap.credits == 980)
-        #expect(snap.fiveHourPercentLeft == nil)
-        #expect(snap.weeklyPercentLeft == 25)
-    }
-
-    @Test
     func `parse claude status`() throws {
         let sample = """
         Settings: Status   Config   Usage (tab to cycle)
@@ -338,41 +276,26 @@ struct StatusProbeTests {
         }
     }
 
-    @Test
-    func `parse claude status status only output does not fallback to zero`() {
-        let sample = """
+    @Test(arguments: [
+        """
         Claude Code v2.1.32
         01:07 |  | Opus 4.6 | default | ░░░░░░░░░░ 0% left
         Status: Partially Degraded Service
         /status
+        """,
         """
-
-        do {
-            _ = try ClaudeStatusProbe.parse(text: sample)
-            #expect(Bool(false), "Parsing should fail when /usage windows are missing")
-        } catch ClaudeStatusProbeError.parseFailed {
-            return
-        } catch ClaudeStatusProbeError.timedOut {
-            return
-        } catch {
-            #expect(Bool(false), "Unexpected error: \(error)")
-        }
-    }
-
-    @Test
-    func `parse claude status placeholder usage window does not use status bar percent`() {
-        let sample = """
         Claude Code v2.1.32
         01:07 |  | Opus 4.6 | default | ░░░░░░░░░░ 0% left
         Settings: Status   Config   Usage
         Current session
         Current week (all models)
         Current week (Sonnet only)
-        """
-
+        """,
+    ])
+    func `status bar percentages without quota data do not become zero usage`(sample: String) {
         do {
             _ = try ClaudeStatusProbe.parse(text: sample)
-            #expect(Bool(false), "Parsing should fail when only status-bar percentages are present")
+            #expect(Bool(false), "Parsing should fail when quota data is missing")
         } catch ClaudeStatusProbeError.parseFailed {
             return
         } catch ClaudeStatusProbeError.timedOut {
@@ -439,12 +362,38 @@ struct StatusProbeTests {
         do {
             _ = try ClaudeStatusProbe.parse(text: sample)
             #expect(Bool(false), "Parsing should fail for auth error")
-        } catch let ClaudeStatusProbeError.parseFailed(message) {
+        } catch let ClaudeStatusProbeError.authenticationFailed(message) {
             let lower = message.lowercased()
             #expect(lower.contains("token"))
             #expect(lower.contains("login"))
         } catch {
             #expect(Bool(false), "Unexpected error: \(error)")
+        }
+    }
+
+    @Test
+    func `classifies Claude login failures separately from parser failures`() {
+        let failures = [
+            (type: "error", message: "OAuth account information not found in config"),
+            (type: "error", message: "Your account does not have access to Claude Code. Please run /login"),
+            (type: "error", message: "API Error: 401"),
+            (type: "permission_error", message: "API Error: 403"),
+            (type: "error", message: "Claude CLI token expired. Run `claude login` to refresh."),
+        ]
+
+        for failure in failures {
+            let sample = """
+            Error: Failed to load usage data: \
+            {"error":{"type":"\(failure.type)","message":"\(failure.message)"}}
+            """
+            do {
+                _ = try ClaudeStatusProbe.parse(text: sample)
+                Issue.record("Expected authentication failure for: \(failure.message)")
+            } catch ClaudeStatusProbeError.authenticationFailed {
+                continue
+            } catch {
+                Issue.record("Unexpected error for \(failure.message): \(error)")
+            }
         }
     }
 
@@ -533,28 +482,25 @@ struct StatusProbeTests {
             let lower = message.lowercased()
             #expect(lower.contains("subscription"))
             #expect(!lower.contains("still loading"))
+            #expect(ClaudeStatusProbe.isSubscriptionQuotaUnavailableDescription(message))
+
+            let errorDescription = ClaudeStatusProbeError.parseFailed(message).localizedDescription
+            #expect(UsageLimitsAvailability.resolve(
+                provider: .claude,
+                snapshot: nil,
+                lastErrorDescription: errorDescription) == .unavailable)
         } catch {
             #expect(Bool(false), "Unexpected error: \(error)")
         }
     }
 
     @Test
-    func `parse claude status subscription notice is distinct from loading stall`() {
-        let subscriptionOnly = "You are currently using your subscription to power your Claude Code usage"
+    func `parse claude loading panel remains a parser failure`() {
         let loadingOnly = """
         Settings:  Status   Config   Usage  (tab to cycle)
         Loading usage data…
         Esc to cancel
         """
-
-        do {
-            _ = try ClaudeStatusProbe.parse(text: subscriptionOnly)
-            #expect(Bool(false), "Subscription notice should fail parsing")
-        } catch let ClaudeStatusProbeError.parseFailed(subMessage) {
-            #expect(!subMessage.lowercased().contains("still loading"))
-        } catch {
-            #expect(Bool(false), "Unexpected error for subscription: \(error)")
-        }
 
         do {
             _ = try ClaudeStatusProbe.parse(text: loadingOnly)
@@ -592,17 +538,40 @@ struct StatusProbeTests {
     }
 
     @Test
-    func `parses claude reset time only`() throws {
-        let now = Date(timeIntervalSince1970: 1_733_690_000)
-        let parsed = ClaudeStatusProbe.parseResetDate(from: "Resets 12:59pm (Europe/Helsinki)", now: now)
-        let tz = try #require(TimeZone(identifier: "Europe/Helsinki"))
+    func `uses the five hour window to resolve stale claude reset times`() throws {
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = tz
-        var expected = try #require(calendar.date(bySettingHour: 12, minute: 59, second: 0, of: now))
-        if expected < now {
-            expected = try #require(calendar.date(byAdding: .day, value: 1, to: expected))
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let cases: [(now: DateComponents, text: String, expected: DateComponents)] = [
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15),
+                "Resets 3pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15)),
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15, minute: 5),
+                "Resets 3pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15, minute: 0)),
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 20),
+                "Resets 3pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15)),
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 23, minute: 59),
+                "Resets 12:01am (UTC)",
+                DateComponents(year: 2026, month: 7, day: 10, hour: 0, minute: 1)),
+            (
+                DateComponents(year: 2026, month: 7, day: 10, hour: 0, minute: 1),
+                "Resets 11:59pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 9, hour: 23, minute: 59)),
+        ]
+
+        for item in cases {
+            let now = try #require(calendar.date(from: item.now))
+            let parsed = ClaudeStatusProbe.parseResetDate(
+                from: item.text,
+                now: now,
+                expectedWindow: 5 * 60 * 60)
+            #expect(parsed == calendar.date(from: item.expected), "Failed session-window resolution: \(item.text)")
         }
-        #expect(parsed == expected)
     }
 
     @Test
@@ -622,6 +591,89 @@ struct StatusProbeTests {
     }
 
     @Test
+    func `uses the weekly window to resolve stale claude reset dates`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let cases: [(now: DateComponents, text: String, expected: DateComponents)] = [
+            (
+                DateComponents(year: 2026, month: 12, day: 31, hour: 23),
+                "Resets Jan 2, 3:15am (UTC)",
+                DateComponents(year: 2027, month: 1, day: 2, hour: 3, minute: 15)),
+            (
+                DateComponents(year: 2026, month: 12, day: 31, hour: 23),
+                "Resets Jan 2, 3am (UTC)",
+                DateComponents(year: 2027, month: 1, day: 2, hour: 3, minute: 0)),
+            (
+                DateComponents(year: 2027, month: 1, day: 1, hour: 0, minute: 5),
+                "Resets Dec 31, 11:59pm (UTC)",
+                DateComponents(year: 2026, month: 12, day: 31, hour: 23, minute: 59)),
+            (
+                DateComponents(year: 2027, month: 1, day: 1, hour: 0, minute: 5),
+                "Resets Dec 31, 11pm (UTC)",
+                DateComponents(year: 2026, month: 12, day: 31, hour: 23, minute: 0)),
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15, minute: 5),
+                "Resets Jul 9, 3:00pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 9, hour: 15, minute: 0)),
+        ]
+
+        for item in cases {
+            let now = try #require(calendar.date(from: item.now))
+            let parsed = ClaudeStatusProbe.parseResetDate(
+                from: item.text,
+                now: now,
+                expectedWindow: 7 * 24 * 60 * 60)
+            #expect(parsed == calendar.date(from: item.expected), "Failed weekly-window resolution: \(item.text)")
+        }
+    }
+
+    @Test
+    func `public claude reset parser remains forward looking`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let cases: [(now: DateComponents, text: String, expected: DateComponents)] = [
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 8),
+                "Resets 9pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 9, hour: 21)),
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 20),
+                "Resets 1pm (UTC)",
+                DateComponents(year: 2026, month: 7, day: 10, hour: 13)),
+            (
+                DateComponents(year: 2026, month: 7, day: 9, hour: 12),
+                "Resets Jul 1, 9am (UTC)",
+                DateComponents(year: 2027, month: 7, day: 1, hour: 9)),
+        ]
+
+        for item in cases {
+            let now = try #require(calendar.date(from: item.now))
+            let parsed = ClaudeStatusProbe.parseResetDate(from: item.text, now: now)
+            #expect(parsed == calendar.date(from: item.expected), "Failed future resolution: \(item.text)")
+        }
+    }
+
+    @Test
+    func `stale same day claude reset renders resets now`() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let now = try #require(calendar.date(from: DateComponents(
+            year: 2026, month: 7, day: 9, hour: 15, minute: 5, second: 0)))
+        let resetText = "Resets Jul 9, 3:00pm (UTC)"
+        let resetDate = try #require(ClaudeStatusProbe.parseResetDate(
+            from: resetText,
+            now: now,
+            expectedWindow: 5 * 60 * 60))
+        let window = RateWindow(
+            usedPercent: 73,
+            windowMinutes: 5 * 60,
+            resetsAt: resetDate,
+            resetDescription: resetText)
+
+        #expect(UsageFormatter.resetLine(for: window, style: .countdown, now: now) == "Resets now")
+    }
+
+    @Test
     func `parses claude reset with dot separated time`() throws {
         let now = Date(timeIntervalSince1970: 1_733_690_000)
         let parsed = ClaudeStatusProbe.parseResetDate(from: "Resets Dec 9 at 5.27am (UTC)", now: now)
@@ -637,10 +689,8 @@ struct StatusProbeTests {
         let parsedTimeOnly = ClaudeStatusProbe.parseResetDate(from: "Resets 1pm (UTC)", now: now)
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
-        var expected = try #require(calendar.date(bySettingHour: 13, minute: 0, second: 0, of: now))
-        if expected < now {
-            expected = try #require(calendar.date(byAdding: .day, value: 1, to: expected))
-        }
+        let sameDay = try #require(calendar.date(bySettingHour: 13, minute: 0, second: 0, of: now))
+        let expected = try #require(calendar.date(byAdding: .day, value: 1, to: sameDay))
         #expect(parsedTimeOnly == expected)
 
         let parsedDateTime = ClaudeStatusProbe.parseResetDate(from: "Resets Dec 9, 9am", now: now)
@@ -664,37 +714,23 @@ struct StatusProbeTests {
         let expected = calendar.date(from: DateComponents(year: 2026, month: 3, day: 13, hour: 12, minute: 30))
         #expect(parsed == expected)
     }
+}
 
+struct ClaudeUsageErrorClassificationTests {
     @Test
-    func `live codex status`() async throws {
-        guard ProcessInfo.processInfo.environment["LIVE_CODEX_STATUS"] == "1" else { return }
+    func `ignores authentication words outside the usage error`() {
+        let sample = """
+        Hook warning: forbidden command skipped
+        Error: Failed to load usage data: Session quota fields were unavailable
+        """
 
-        let probe = CodexStatusProbe()
         do {
-            let snap = try await probe.fetch()
-            let summary = """
-            Live Codex status:
-            \(snap.rawText)
-            values: 5h \(snap.fiveHourPercentLeft ?? -1)% left,
-            weekly \(snap.weeklyPercentLeft ?? -1)% left,
-            credits \(snap.credits ?? -1)
-            """
-            print(summary)
+            _ = try ClaudeStatusProbe.parse(text: sample)
+            Issue.record("Expected parser failure")
+        } catch ClaudeStatusProbeError.parseFailed {
+            // Expected: unrelated hook output must not turn a transient parse failure into auth loss.
         } catch {
-            // Dump raw PTY text to help debug.
-            let runner = TTYCommandRunner()
-            let res = try runner.run(
-                binary: "codex",
-                send: "/status\n",
-                options: .init(rows: 60, cols: 200, timeout: 12))
-            print("RAW CODEX PTY OUTPUT BEGIN\n\(res.text)\nRAW CODEX PTY OUTPUT END")
-            let clean = TextParsing.stripANSICodes(res.text)
-            print("CLEAN CODEX OUTPUT BEGIN\n\(clean)\nCLEAN CODEX OUTPUT END")
-            let five = TextParsing.firstInt(pattern: #"5h limit[^\n]*?([0-9]{1,3})%\s+left"#, text: clean) ?? -1
-            let week = TextParsing.firstInt(pattern: #"Weekly limit[^\n]*?([0-9]{1,3})%\s+left"#, text: clean) ?? -1
-            let credits = TextParsing.firstNumber(pattern: #"Credits:\s*([0-9][0-9.,]*)"#, text: clean) ?? -1
-            print("Parsed probes => 5h \(five)% weekly \(week)% credits \(credits)")
-            throw error
+            Issue.record("Unexpected error: \(error)")
         }
     }
 }

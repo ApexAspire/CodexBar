@@ -6,16 +6,34 @@ import Testing
 @MainActor
 struct MenuDescriptorAntigravityTests {
     @Test
-    func `antigravity menu does not add unavailable notes for missing families`() throws {
-        let suite = "MenuDescriptorAntigravityTests-missing-gemini"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
+    func `antigravity identity only snapshot shows limits unavailable`() {
+        let suite = "MenuDescriptorAntigravityTests-unavailable"
+        let settings = testSettingsStore(suiteName: suite, userDefaults: InMemoryUserDefaults())
+        settings.statusChecksEnabled = false
 
-        let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: testConfigStore(suiteName: suite),
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = UsageStore(
+            fetcher: UsageFetcher(environment: [:]),
+            browserDetection: BrowserDetection(cacheTTL: 0),
+            settings: settings)
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            updatedAt: Date(),
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: "user@example.com",
+                accountOrganization: nil,
+                loginMethod: "Paid"))
+        store._setSnapshotForTesting(snapshot, provider: .antigravity)
+
+        let model = store.menuCardModel(for: .antigravity)
+        #expect(model.placeholder == "Limits not available")
+    }
+
+    @Test
+    func `antigravity menu does not add unavailable notes for missing families`() {
+        let suite = "MenuDescriptorAntigravityTests-missing-gemini"
+        let settings = testSettingsStore(suiteName: suite, userDefaults: InMemoryUserDefaults())
         settings.statusChecksEnabled = false
 
         let store = UsageStore(
@@ -38,23 +56,41 @@ struct MenuDescriptorAntigravityTests {
                 loginMethod: "Pro"))
         store._setSnapshotForTesting(snapshot, provider: .antigravity)
 
-        let descriptor = MenuDescriptor.build(
-            provider: .antigravity,
-            store: store,
-            settings: settings,
-            account: AccountInfo(email: nil, plan: nil),
-            updateReady: false,
-            includeContextualActions: false)
+        let model = store.menuCardModel(for: .antigravity)
+        #expect(model.metrics.count == 1)
+        #expect(model.usageNotes.isEmpty)
+        #expect(model.placeholder == nil)
+    }
 
-        let lines = descriptor.sections
-            .flatMap(
-                \.entries)
-            .compactMap { entry -> String? in
-                guard case let .text(text, _) = entry else { return nil }
-                return text
-            }
+    @Test
+    func `antigravity weekly primary uses weekly pace`() throws {
+        let suite = "MenuDescriptorAntigravityTests-weekly-primary-pace"
+        let settings = testSettingsStore(suiteName: suite, userDefaults: InMemoryUserDefaults())
+        settings.statusChecksEnabled = false
+        settings.paceVisible = true
 
-        #expect(!lines.contains("Gemini Pro unavailable."))
-        #expect(!lines.contains("Gemini Flash unavailable."))
+        let store = UsageStore(
+            fetcher: UsageFetcher(environment: [:]),
+            browserDetection: BrowserDetection(cacheTTL: 0),
+            settings: settings)
+        let snapshot = UsageSnapshot(
+            primary: RateWindow(
+                usedPercent: 80,
+                windowMinutes: 10080,
+                resetsAt: Date().addingTimeInterval(2 * 24 * 3600),
+                resetDescription: nil),
+            secondary: nil,
+            tertiary: nil,
+            updatedAt: Date(),
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: nil,
+                accountOrganization: nil,
+                loginMethod: "Pro"))
+        store._setSnapshotForTesting(snapshot, provider: .antigravity)
+
+        let model = store.menuCardModel(for: .antigravity)
+        let metric = try #require(model.metrics.first)
+        #expect(metric.pacePercent != nil)
     }
 }

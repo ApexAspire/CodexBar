@@ -1,12 +1,31 @@
-import CodexBarMacroSupport
 import Foundation
 
-@ProviderDescriptorRegistration
-@ProviderDescriptorDefinition
 public enum CodebuffProviderDescriptor {
+    public static let descriptor: ProviderDescriptor = Self.makeDescriptor()
+    private static let credentials = ProviderCredentialAdapter(
+        supportsAPIKeyOverride: true,
+        environmentProjections: [
+            .apiKey(
+                CodebuffSettingsReader.apiTokenKey,
+                precedence: .environment,
+                environmentHasValue: { CodebuffSettingsReader.apiKey(environment: $0) != nil }),
+        ],
+        tokenResolver: { kind, environment, authFileURL in
+            guard kind == .primary else { return nil }
+            if let token = CodebuffSettingsReader.apiKey(environment: environment) {
+                return ProviderTokenResolution(token: token, source: .environment)
+            }
+            guard let token = CodebuffSettingsReader.authToken(authFileURL: authFileURL) else { return nil }
+            return ProviderTokenResolution(token: token, source: .authFile)
+        },
+        authDetector: { environment, _ in
+            CodebuffSettingsReader.apiKey(environment: environment) == nil ? [] : ["api"]
+        })
+
     static func makeDescriptor() -> ProviderDescriptor {
         ProviderDescriptor(
             id: .codebuff,
+            credentials: self.credentials,
             metadata: ProviderMetadata(
                 id: .codebuff,
                 displayName: "Codebuff",
@@ -19,6 +38,7 @@ public enum CodebuffProviderDescriptor {
                 toggleTitle: "Show Codebuff usage",
                 cliName: "codebuff",
                 defaultEnabled: false,
+                widgetSelectable: false,
                 isPrimaryProvider: false,
                 usesAccountFallback: false,
                 browserCookieOrder: nil,
@@ -26,9 +46,14 @@ public enum CodebuffProviderDescriptor {
                 statusPageURL: nil,
                 statusLinkURL: nil),
             branding: ProviderBranding(
-                iconStyle: .codebuff,
+                iconStyle: .init(provider: .codebuff),
                 iconResourceName: "ProviderIcon-codebuff",
-                color: ProviderColor(red: 68 / 255, green: 255 / 255, blue: 0 / 255)),
+                color: ProviderColor(hex: 0x00FF95),
+                confettiPalette: [
+                    ProviderColor(hex: 0x00FF95),
+                    ProviderColor(hex: 0xFFFFFF),
+                    ProviderColor(hex: 0x000000),
+                ]),
             tokenCost: ProviderTokenCostConfig(
                 supportsTokenCost: false,
                 noDataMessage: { "Codebuff cost summary is not yet supported." }),
@@ -46,15 +71,8 @@ struct CodebuffAPIFetchStrategy: ProviderFetchStrategy {
     let id: String = "codebuff.api"
     let kind: ProviderFetchKind = .apiToken
 
-    func isAvailable(_ context: ProviderFetchContext) async -> Bool {
-        _ = context
-        // Keep the strategy available so missing-token surfaces as a user-friendly error
-        // instead of a generic "no strategy" outcome.
-        return true
-    }
-
     func fetch(_ context: ProviderFetchContext) async throws -> ProviderFetchResult {
-        guard let resolution = Self.resolveToken(environment: context.env) else {
+        guard let resolution = ProviderTokenResolver.resolution(for: .codebuff, environment: context.env) else {
             throw CodebuffUsageError.missingCredentials
         }
         let usage = try await CodebuffUsageFetcher.fetchUsage(
@@ -66,16 +84,8 @@ struct CodebuffAPIFetchStrategy: ProviderFetchStrategy {
             sourceLabel: "api")
     }
 
-    func shouldFallback(on _: Error, context _: ProviderFetchContext) -> Bool {
-        false
-    }
-
     static func shouldFetchSubscription(for resolution: ProviderTokenResolution) -> Bool {
         resolution.source == .authFile
-    }
-
-    private static func resolveToken(environment: [String: String]) -> ProviderTokenResolution? {
-        ProviderTokenResolver.codebuffResolution(environment: environment)
     }
 }
 

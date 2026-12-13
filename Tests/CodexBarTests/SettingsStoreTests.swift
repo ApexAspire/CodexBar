@@ -25,265 +25,193 @@ struct SettingsStoreTests {
         }
     }
 
-    @Test
-    func `default refresh frequency is five minutes`() throws {
-        let suite = "SettingsStoreTests-default"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+    private final class BoolRecorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Bool] = []
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        func append(_ value: Bool) {
+            self.lock.lock()
+            self.values.append(value)
+            self.lock.unlock()
+        }
 
-        #expect(store.refreshFrequency == .fiveMinutes)
-        #expect(store.refreshFrequency.seconds == 300)
-        #expect(defaults.string(forKey: "refreshFrequency") == RefreshFrequency.fiveMinutes.rawValue)
-    }
-
-    @Test
-    func `repairs unrecognized refresh frequency raw value`() throws {
-        let suite = "SettingsStoreTests-invalid-refresh"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set("legacyValue", forKey: "refreshFrequency")
-        let configStore = testConfigStore(suiteName: suite)
-
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-
-        #expect(store.refreshFrequency == .fiveMinutes)
-        #expect(defaults.string(forKey: "refreshFrequency") == RefreshFrequency.fiveMinutes.rawValue)
+        func get() -> [Bool] {
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            return self.values
+        }
     }
 
     @Test
     func `persists refresh frequency across instances`() throws {
-        let suite = "SettingsStoreTests-persist"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
 
         storeA.refreshFrequency = .fifteenMinutes
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeB = try fixture.makeStore(reopenDefaults: true)
 
         #expect(storeB.refreshFrequency == .fifteenMinutes)
         #expect(storeB.refreshFrequency.seconds == 900)
     }
 
     @Test
-    func `weekly confetti setting defaults off and persists`() throws {
-        let suite = "SettingsStoreTests-weekly-confetti"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `preserves an explicit five minute selection under the adaptive default`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(RefreshFrequency.fiveMinutes.rawValue, forKey: "refreshFrequency")
 
-        #expect(storeA.confettiOnWeeklyLimitResetsEnabled == false)
-        storeA.confettiOnWeeklyLimitResetsEnabled = true
+        let store = try fixture.makeStore()
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        #expect(store.refreshFrequency == .fiveMinutes)
+        #expect(store.refreshFrequency.seconds == 300)
+    }
 
-        #expect(storeB.confettiOnWeeklyLimitResetsEnabled == true)
+    @Test(arguments: [
+        ("refreshAllProvidersOnMenuOpen", false),
+        ("menuBarShowsResetTimeWhenExhausted", false),
+        ("confettiOnWeeklyLimitResetsEnabled", true),
+        ("confettiOnSessionLimitResetsEnabled", true),
+        ("providerStorageFootprintsEnabled", true),
+        ("providersSortedAlphabetically", true),
+        ("providerChangelogLinksEnabled", true),
+        ("menuBarHidesCritters", true),
+        ("menuBarHighContrastOnInactiveDisplays", true),
+        ("costComparisonPeriodsEnabled", false),
+    ])
+    func `boolean preferences default off and persist`(name: String, reopenDefaults: Bool) throws {
+        let preferences: [String: ReferenceWritableKeyPath<SettingsStore, Bool>] = [
+            "refreshAllProvidersOnMenuOpen": \.refreshAllProvidersOnMenuOpen,
+            "menuBarShowsResetTimeWhenExhausted": \.menuBarShowsResetTimeWhenExhausted,
+            "confettiOnWeeklyLimitResetsEnabled": \.confettiOnWeeklyLimitResetsEnabled,
+            "confettiOnSessionLimitResetsEnabled": \.confettiOnSessionLimitResetsEnabled,
+            "providerStorageFootprintsEnabled": \.providerStorageFootprintsEnabled,
+            "providersSortedAlphabetically": \.providersSortedAlphabetically,
+            "providerChangelogLinksEnabled": \.providerChangelogLinksEnabled,
+            "menuBarHidesCritters": \.menuBarHidesCritters,
+            "menuBarHighContrastOnInactiveDisplays": \.menuBarHighContrastOnInactiveDisplays,
+            "costComparisonPeriodsEnabled": \.costComparisonPeriodsEnabled,
+        ]
+        let keyPath = try #require(preferences[name])
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
+        #expect(store[keyPath: keyPath] == false)
+        #expect(fixture.defaults.bool(forKey: name) == false)
+
+        store[keyPath: keyPath] = true
+
+        let reloaded = try fixture.makeStore(reopenDefaults: reopenDefaults)
+        #expect(reloaded[keyPath: keyPath] == true)
     }
 
     @Test
-    func `provider storage setting defaults off and persists`() throws {
-        let suite = "SettingsStoreTests-provider-storage"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `alphabetical provider order puts enabled first then sorts by name`() {
+        let metadata = ProviderDescriptorRegistry.metadata
+        let enabled: Set<UsageProvider> = [.cursor, .claude, .codex]
+        let ordered = CodexBarConfig.alphabeticalProviderOrder(
+            enablement: { enabled.contains($0) })
 
-        #expect(storeA.providerStorageFootprintsEnabled == false)
-        #expect(defaultsA.bool(forKey: "providerStorageFootprintsEnabled") == false)
-        storeA.providerStorageFootprintsEnabled = true
+        #expect(Set(ordered) == Set(UsageProvider.allCases))
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-
-        #expect(storeB.providerStorageFootprintsEnabled == true)
-    }
-
-    @Test
-    func `provider changelog links setting defaults off and persists`() throws {
-        let suite = "SettingsStoreTests-provider-changelog-links"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-
-        #expect(storeA.providerChangelogLinksEnabled == false)
-        #expect(defaultsA.bool(forKey: "providerChangelogLinksEnabled") == false)
-        storeA.providerChangelogLinksEnabled = true
-
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
-
-        #expect(storeB.providerChangelogLinksEnabled == true)
+        let displayName: (UsageProvider) -> String = { metadata[$0]?.displayName ?? $0.rawValue }
+        let enabledPart = ordered.filter { enabled.contains($0) }
+        let disabledPart = ordered.filter { !enabled.contains($0) }
+        // Enabled providers occupy the top of the list, ahead of every disabled provider.
+        #expect(Array(ordered.prefix(enabled.count)) == enabledPart)
+        #expect(ordered == enabledPart + disabledPart)
+        let isSortedByName: ([UsageProvider]) -> Bool = { group in
+            group == group.sorted {
+                displayName($0).localizedCaseInsensitiveCompare(displayName($1)) == .orderedAscending
+            }
+        }
+        #expect(isSortedByName(enabledPart))
+        #expect(isSortedByName(disabledPart))
     }
 
     @Test
     func `persists selected menu provider across instances`() throws {
-        let suite = "SettingsStoreTests-selectedMenuProvider"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
 
         storeA.selectedMenuProvider = .claude
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeB = try fixture.makeStore(reopenDefaults: true)
 
         #expect(storeB.selectedMenuProvider == .claude)
     }
 
     @Test
     func `persists merged menu last selected was overview across instances`() throws {
-        let suite = "SettingsStoreTests-merged-last-overview"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
 
         storeA.mergedMenuLastSelectedWasOverview = true
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeB = try fixture.makeStore(reopenDefaults: true)
 
         #expect(storeB.mergedMenuLastSelectedWasOverview == true)
     }
 
     @Test
     func `merged overview selected providers persists and normalizes across instances`() throws {
-        let suite = "SettingsStoreTests-merged-overview-selection"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
 
-        storeA.mergedOverviewSelectedProviders = [.opencode, .codex, .opencode, .claude]
-        #expect(storeA.mergedOverviewSelectedProviders == [.opencode, .codex, .claude])
+        storeA.mergedOverviewSelectedProviders = [
+            .opencode,
+            .codex,
+            .opencode,
+            .claude,
+            .cursor,
+            .warp,
+            .gemini,
+            .grok,
+        ]
+        let expectedProviders: [ProviderInstanceID] = [.opencode, .codex, .claude, .cursor, .warp, .gemini]
+        #expect(storeA.mergedOverviewSelectedProviders == expectedProviders)
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeB = try fixture.makeStore(reopenDefaults: true)
 
-        #expect(storeB.mergedOverviewSelectedProviders == [.opencode, .codex, .claude])
+        #expect(storeB.mergedOverviewSelectedProviders == expectedProviders)
     }
 
     @Test
     func `merged overview selected providers ignores invalid raw values`() throws {
-        let suite = "SettingsStoreTests-merged-overview-invalid-raw"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(["codex", "unknown-provider", "claude", "codex"], forKey: "mergedOverviewSelectedProviders")
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(
+            ["codex", "INVALID PROVIDER", "claude", "codex"],
+            forKey: "mergedOverviewSelectedProviders")
+        let store = try fixture.makeStore()
 
         #expect(store.mergedOverviewSelectedProviders == [.codex, .claude])
     }
 
     @Test
-    func `resolved merged overview providers defaults to first three when selection empty`() throws {
-        let suite = "SettingsStoreTests-merged-overview-default-first-three"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `resolved merged overview providers defaults to first six when selection empty`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor, .opencode, .warp]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor, .opencode, .warp, .gemini, .grok]
         let resolved = store.resolvedMergedOverviewProviders(activeProviders: activeProviders)
 
-        #expect(resolved == [.codex, .claude, .cursor])
+        #expect(resolved == [.codex, .claude, .cursor, .opencode, .warp, .gemini])
     }
 
     @Test
     func `resolved merged overview providers honors explicit empty selection`() throws {
-        let suite = "SettingsStoreTests-merged-overview-explicit-empty"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.mergedOverviewSelectedProviders = []
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor, .opencode, .warp]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor, .opencode, .warp, .gemini, .grok]
         let resolved = store.resolvedMergedOverviewProviders(activeProviders: activeProviders)
 
         #expect(resolved == [])
@@ -291,18 +219,12 @@ struct SettingsStoreTests {
 
     @Test
     func `resolved merged overview providers uses provider order not selection order`() throws {
-        let suite = "SettingsStoreTests-merged-overview-order"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.mergedOverviewSelectedProviders = [.opencode, .codex, .cursor]
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor, .opencode]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor, .opencode, .warp, .gemini, .grok]
         let resolved = store.resolvedMergedOverviewProviders(activeProviders: activeProviders)
 
         #expect(resolved == [.codex, .cursor, .opencode])
@@ -310,18 +232,12 @@ struct SettingsStoreTests {
 
     @Test
     func `reconcile merged overview selection removes unavailable without auto fill`() throws {
-        let suite = "SettingsStoreTests-merged-overview-reconcile"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.mergedOverviewSelectedProviders = [.codex, .claude, .opencode]
-        let activeProviders: [UsageProvider] = [.codex, .cursor, .gemini, .opencode]
+        let activeProviders: [ProviderInstanceID] = [.codex, .cursor, .gemini, .opencode, .warp, .grok, .amp]
 
         let resolved = store.reconcileMergedOverviewSelectedProviders(activeProviders: activeProviders)
 
@@ -330,19 +246,13 @@ struct SettingsStoreTests {
     }
 
     @Test
-    func `reconcile merged overview selection does not clobber stored preference when three or fewer`() throws {
-        let suite = "SettingsStoreTests-merged-overview-three-or-fewer"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `reconcile merged overview selection does not clobber stored preference when six or fewer`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.mergedOverviewSelectedProviders = [.codex, .claude, .cursor]
-        let activeProviders: [UsageProvider] = [.codex, .claude]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude]
 
         let resolved = store.reconcileMergedOverviewSelectedProviders(activeProviders: activeProviders)
 
@@ -351,21 +261,15 @@ struct SettingsStoreTests {
     }
 
     @Test
-    func `reconcile merged overview selection ignores stale subset without persisting auto fill when three or fewer`()
+    func `reconcile merged overview selection ignores stale subset without persisting auto fill when six or fewer`()
         throws
     {
-        let suite = "SettingsStoreTests-merged-overview-three-or-fewer-subset"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.mergedOverviewSelectedProviders = [.codex]
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor]
 
         let resolved = store.reconcileMergedOverviewSelectedProviders(activeProviders: activeProviders)
 
@@ -374,18 +278,12 @@ struct SettingsStoreTests {
     }
 
     @Test
-    func `merged overview selection allows deselecting providers when three or fewer`() throws {
-        let suite = "SettingsStoreTests-merged-overview-deselect-three-or-fewer"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `merged overview selection allows deselecting providers when six or fewer`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor]
         #expect(store.resolvedMergedOverviewProviders(activeProviders: activeProviders) == activeProviders)
 
         _ = store.setMergedOverviewProviderSelection(
@@ -399,42 +297,30 @@ struct SettingsStoreTests {
 
     @Test
     func `merged overview selection applies when same active set is reordered`() throws {
-        let suite = "SettingsStoreTests-merged-overview-ordered-context"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
-        let initialActiveProviders: [UsageProvider] = [.codex, .claude, .cursor]
+        let initialActiveProviders: [ProviderInstanceID] = [.codex, .claude, .cursor]
         _ = store.setMergedOverviewProviderSelection(
             provider: .claude,
             isSelected: false,
             activeProviders: initialActiveProviders)
 
-        let reorderedActiveProviders: [UsageProvider] = [.cursor, .codex, .claude]
+        let reorderedActiveProviders: [ProviderInstanceID] = [.cursor, .codex, .claude]
         let resolved = store.resolvedMergedOverviewProviders(activeProviders: reorderedActiveProviders)
 
         #expect(resolved == [.cursor, .codex])
     }
 
     @Test
-    func `merged overview selection allows deselecting providers when more than three active`() throws {
-        let suite = "SettingsStoreTests-merged-overview-deselect-subset"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `merged overview selection allows deselecting providers when more than six active`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.mergedOverviewSelectedProviders = [.codex, .claude, .cursor]
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor, .opencode]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor, .opencode, .warp, .gemini, .grok]
 
         _ = store.setMergedOverviewProviderSelection(
             provider: .cursor,
@@ -446,70 +332,65 @@ struct SettingsStoreTests {
     }
 
     @Test
-    func `reconcile merged overview selection preserves stored subset when active drops to three or fewer`() throws {
-        let suite = "SettingsStoreTests-merged-overview-preserve-subset-across-drop"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+    func `reconcile merged overview selection preserves stored subset when active drops to six or fewer`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor, .opencode]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor, .opencode, .warp, .gemini, .grok]
         _ = store.setMergedOverviewProviderSelection(
             provider: .claude,
             isSelected: false,
             activeProviders: activeProviders)
         _ = store.setMergedOverviewProviderSelection(
-            provider: .opencode,
+            provider: .grok,
             isSelected: true,
             activeProviders: activeProviders)
-        #expect(store.mergedOverviewSelectedProviders == [.codex, .cursor, .opencode])
+        let expectedSelection: [ProviderInstanceID] = [.codex, .cursor, .opencode, .warp, .gemini, .grok]
+        #expect(store.mergedOverviewSelectedProviders == expectedSelection)
 
-        let reducedActiveProviders: [UsageProvider] = [.codex, .claude, .cursor]
+        let reducedActiveProviders: [ProviderInstanceID] = [.codex, .claude, .cursor]
         let resolvedWhenReduced = store.reconcileMergedOverviewSelectedProviders(
             activeProviders: reducedActiveProviders)
 
         #expect(resolvedWhenReduced == [.codex, .claude, .cursor])
-        #expect(store.mergedOverviewSelectedProviders == [.codex, .cursor, .opencode])
+        #expect(store.mergedOverviewSelectedProviders == expectedSelection)
 
         let resolvedWhenRestored = store.resolvedMergedOverviewProviders(activeProviders: activeProviders)
-        #expect(resolvedWhenRestored == [.codex, .cursor, .opencode])
+        #expect(resolvedWhenRestored == expectedSelection)
     }
 
     @Test
     func `reconcile merged overview selection clears preference when no providers active`() throws {
-        let suite = "SettingsStoreTests-merged-overview-clear-on-empty-active"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
-        let activeProviders: [UsageProvider] = [.codex, .claude, .cursor, .opencode]
+        let activeProviders: [ProviderInstanceID] = [.codex, .claude, .cursor, .opencode, .warp, .gemini, .grok]
         _ = store.setMergedOverviewProviderSelection(
             provider: .codex,
             isSelected: false,
             activeProviders: activeProviders)
-        #expect(store.resolvedMergedOverviewProviders(activeProviders: activeProviders) == [.claude, .cursor])
+        #expect(store.resolvedMergedOverviewProviders(activeProviders: activeProviders) == [
+            .claude,
+            .cursor,
+            .opencode,
+            .warp,
+            .gemini,
+        ])
 
         let resolvedWhenEmpty = store.reconcileMergedOverviewSelectedProviders(activeProviders: [])
         #expect(resolvedWhenEmpty == [])
 
         let resolvedAfterReenable = store.resolvedMergedOverviewProviders(activeProviders: activeProviders)
-        #expect(resolvedAfterReenable == [.codex, .claude, .cursor])
+        #expect(resolvedAfterReenable == [.codex, .claude, .cursor, .opencode, .warp, .gemini])
     }
 
     @Test
     func `persists open code workspace ID across instances`() throws {
-        let suite = "SettingsStoreTests-opencode-workspace"
+        let suite = "SettingsStoreTests-opencode-workspace-\(UUID().uuidString)"
         let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
+        defer { defaultsA.removePersistentDomain(forName: suite) }
         let configStore = testConfigStore(suiteName: suite)
         let storeA = SettingsStore(
             userDefaults: defaultsA,
@@ -530,78 +411,68 @@ struct SettingsStoreTests {
     @Test
     func `defaults session quota notifications to enabled`() throws {
         let key = "sessionQuotaNotificationsEnabled"
-        let suite = "SettingsStoreTests-sessionQuotaNotifications"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
         #expect(store.sessionQuotaNotificationsEnabled == true)
-        #expect(defaults.bool(forKey: key) == true)
+        #expect(fixture.defaults.bool(forKey: key) == true)
     }
 
     @Test
     func `defaults quota warnings to disabled with global thresholds and sound`() throws {
-        let suite = "SettingsStoreTests-quota-warning-defaults"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         #expect(store.quotaWarningNotificationsEnabled == false)
         #expect(store.quotaWarningThresholds == [50, 20])
         #expect(store.quotaWarningWindowEnabled(.session) == true)
         #expect(store.quotaWarningWindowEnabled(.weekly) == true)
         #expect(store.quotaWarningSoundEnabled == true)
+        #expect(store.quotaWarningOnScreenAlertEnabled == false)
         #expect(store.quotaWarningMarkersVisible == true)
-        #expect(defaults.array(forKey: "quotaWarningThresholds") as? [Int] == [50, 20])
-        #expect(defaults.object(forKey: "quotaWarningSessionEnabled") as? Bool == true)
-        #expect(defaults.object(forKey: "quotaWarningWeeklyEnabled") as? Bool == true)
-        #expect(defaults.bool(forKey: "quotaWarningSoundEnabled") == true)
-        #expect(defaults.object(forKey: "quotaWarningMarkersVisible") as? Bool == true)
+        #expect(fixture.defaults.array(forKey: "quotaWarningThresholds") as? [Int] == [50, 20])
+        #expect(fixture.defaults.object(forKey: "quotaWarningSessionEnabled") as? Bool == true)
+        #expect(fixture.defaults.object(forKey: "quotaWarningWeeklyEnabled") as? Bool == true)
+        #expect(fixture.defaults.bool(forKey: "quotaWarningSoundEnabled") == true)
+        #expect(fixture.defaults.object(forKey: "quotaWarningOnScreenAlertEnabled") as? Bool == false)
+        #expect(fixture.defaults.object(forKey: "quotaWarningMarkersVisible") as? Bool == true)
+    }
+
+    @Test
+    func `on-screen quota warning preference persists`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
+
+        store.quotaWarningOnScreenAlertEnabled = true
+
+        let reloaded = try fixture.makeStore()
+        #expect(reloaded.quotaWarningOnScreenAlertEnabled == true)
     }
 
     @Test
     func `global quota warning windows persist independently`() throws {
-        let suite = "SettingsStoreTests-quota-warning-window-enabled"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.setQuotaWarningWindowEnabled(.weekly, enabled: false)
 
         #expect(store.quotaWarningWindowEnabled(.session) == true)
         #expect(store.quotaWarningWindowEnabled(.weekly) == false)
-        #expect(defaults.object(forKey: "quotaWarningWeeklyEnabled") as? Bool == false)
+        #expect(fixture.defaults.object(forKey: "quotaWarningWeeklyEnabled") as? Bool == false)
     }
 
     @Test
     func `sanitizes invalid quota warning thresholds from defaults`() throws {
-        let suite = "SettingsStoreTests-quota-warning-sanitize"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set([120, 20, 20, -5, 50], forKey: "quotaWarningThresholds")
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set([120, 20, 20, -5, 50], forKey: "quotaWarningThresholds")
+        let store = try fixture.makeStore()
 
         #expect(store.quotaWarningThresholds == [99, 50, 20, 0])
-        #expect(defaults.array(forKey: "quotaWarningThresholds") as? [Int] == [99, 50, 20, 0])
+        #expect(fixture.defaults.array(forKey: "quotaWarningThresholds") as? [Int] == [99, 50, 20, 0])
     }
 
     @Test
@@ -614,37 +485,69 @@ struct SettingsStoreTests {
 
     @Test
     func `provider quota warning override resolves before global thresholds`() throws {
-        let suite = "SettingsStoreTests-quota-warning-provider-override"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
         store.quotaWarningThresholds = [50, 20]
 
         #expect(store.resolvedQuotaWarningThresholds(provider: .codex, window: .session) == [50, 20])
+        #expect(store.explicitQuotaWarningThresholds(provider: .codex, window: .session) == nil)
         store.setQuotaWarningThresholds(provider: .codex, window: .session, thresholds: [10])
+        #expect(store.explicitQuotaWarningThresholds(provider: .codex, window: .session) == [10])
         #expect(store.resolvedQuotaWarningThresholds(provider: .codex, window: .session) == [10])
         #expect(store.resolvedQuotaWarningThresholds(provider: .codex, window: .weekly) == [50, 20])
 
         store.setQuotaWarningThresholds(provider: .codex, window: .session, thresholds: nil)
+        #expect(store.explicitQuotaWarningThresholds(provider: .codex, window: .session) == nil)
         #expect(store.resolvedQuotaWarningThresholds(provider: .codex, window: .session) == [50, 20])
     }
 
     @Test
+    func `provider quota warning stale editor save does not restore cleared override`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
+        store.quotaWarningThresholds = [50, 20]
+        store.setQuotaWarningOverride(provider: .codex, window: .session, thresholds: [70, 30], enabled: true)
+        let staleEditorThresholds = store.resolvedQuotaWarningThresholds(provider: .codex, window: .session)
+
+        store.setQuotaWarningOverride(provider: .codex, window: .session, thresholds: nil, enabled: nil)
+        store.setQuotaWarningThresholdsIfOverridden(
+            provider: .codex,
+            window: .session,
+            thresholds: staleEditorThresholds)
+
+        #expect(store.hasQuotaWarningOverride(provider: .codex, window: .session) == false)
+        #expect(store.resolvedQuotaWarningThresholds(provider: .codex, window: .session) == [50, 20])
+    }
+
+    @Test
+    func `provider quota warning inherited thresholds stay inherited after no-op editor save`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
+        store.quotaWarningThresholds = [50, 20]
+        store.setQuotaWarningOverride(provider: .codex, window: .session, thresholds: nil, enabled: true)
+
+        let resolvedEditorThresholds = store.resolvedQuotaWarningThresholds(provider: .codex, window: .session)
+        store.setQuotaWarningThresholdsIfOverridden(
+            provider: .codex,
+            window: .session,
+            thresholds: resolvedEditorThresholds)
+
+        let sessionConfig = store.providerConfig(for: .codex)?.quotaWarnings?.session
+        #expect(sessionConfig?.enabled == true)
+        #expect(sessionConfig?.thresholds == nil)
+
+        store.quotaWarningThresholds = [80, 40]
+        #expect(store.resolvedQuotaWarningThresholds(provider: .codex, window: .session) == [80, 40])
+    }
+
+    @Test
     func `global quota warning thresholds resolve independently by window`() throws {
-        let suite = "SettingsStoreTests-quota-warning-window-thresholds"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.setQuotaWarningThresholds(.session, thresholds: [25])
         store.setQuotaWarningThresholds(.weekly, thresholds: [75, 10])
@@ -657,15 +560,9 @@ struct SettingsStoreTests {
 
     @Test
     func `provider quota warning windows override global enablement independently`() throws {
-        let suite = "SettingsStoreTests-quota-warning-provider-window-override"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.setQuotaWarningWindowEnabled(.weekly, enabled: false)
         #expect(store.quotaWarningEnabled(provider: .codex, window: .weekly) == false)
@@ -683,87 +580,52 @@ struct SettingsStoreTests {
 
     @Test
     func `defaults claude usage source to auto`() throws {
-        let suite = "SettingsStoreTests-claude-source"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.claudeUsageDataSource == .auto)
     }
 
     @Test
     func `defaults codex usage source to auto`() throws {
-        let suite = "SettingsStoreTests-codex-source"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.codexUsageDataSource == .auto)
     }
 
     @Test
     func `defaults kilo usage source to auto`() throws {
-        let suite = "SettingsStoreTests-kilo-source"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.kiloUsageDataSource == .auto)
     }
 
     @Test
     func `persists kilo usage source across instances`() throws {
-        let suite = "SettingsStoreTests-kilo-source-persist"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
 
         storeA.kiloUsageDataSource = .cli
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeB = try fixture.makeStore(reopenDefaults: true)
 
         #expect(storeB.kiloUsageDataSource == .cli)
     }
 
     @Test
     func `kilo extras only apply in auto mode`() throws {
-        let suite = "SettingsStoreTests-kilo-extras"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         store.kiloExtrasEnabled = true
         #expect(store.kiloExtrasEnabled)
@@ -778,15 +640,9 @@ struct SettingsStoreTests {
     @Test
     @MainActor
     func `apply external config does not broadcast`() throws {
-        let suite = "SettingsStoreTests-external-config"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
         final class NotificationCounter: @unchecked Sendable {
             private let lock = NSLock()
@@ -821,10 +677,55 @@ struct SettingsStoreTests {
     }
 
     @Test
+    func `config notifications classify order and provider changes`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
+        let impacts = BoolRecorder()
+        let token = NotificationCenter.default.addObserver(
+            forName: .codexbarProviderConfigDidChange,
+            object: store,
+            queue: .main)
+        { notification in
+            impacts.append(notification.userInfo?["affectsBackgroundWork"] as? Bool ?? true)
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        store.setProviderOrder(Array(store.orderedProviders().reversed()))
+        store.codexUsageDataSource = .cli
+
+        #expect(impacts.get() == [false, true])
+    }
+
+    @Test
+    func `external config ignores order-only changes for background work`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
+
+        let initialConfigRevision = store.configRevision
+        let initialBackgroundRevision = store.backgroundWorkSettingsRevision
+        var reordered = store.configSnapshot
+        reordered.providers.reverse()
+        store.applyExternalConfig(reordered, reason: "order-only")
+
+        #expect(store.configRevision == initialConfigRevision + 1)
+        #expect(store.backgroundWorkSettingsRevision == initialBackgroundRevision)
+        #expect(store.orderedProviders() == reordered.providers.map(\.id))
+
+        var changed = store.configSnapshot
+        let codexIndex = try #require(changed.providers.firstIndex(where: { $0.id == .codex }))
+        changed.providers[codexIndex].source = .cli
+        store.applyExternalConfig(changed, reason: "provider-source", affectsBackgroundWork: false)
+
+        #expect(store.backgroundWorkSettingsRevision == initialBackgroundRevision + 1)
+    }
+
+    @Test
     func `persists zai API region across instances`() throws {
-        let suite = "SettingsStoreTests-zai-region"
+        let suite = "SettingsStoreTests-zai-region-\(UUID().uuidString)"
         let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
+        defer { defaultsA.removePersistentDomain(forName: suite) }
         let configStore = testConfigStore(suiteName: suite)
         let storeA = SettingsStore(
             userDefaults: defaultsA,
@@ -844,9 +745,9 @@ struct SettingsStoreTests {
 
     @Test
     func `persists mini max API region across instances`() throws {
-        let suite = "SettingsStoreTests-minimax-region"
+        let suite = "SettingsStoreTests-minimax-region-\(UUID().uuidString)"
         let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
+        defer { defaultsA.removePersistentDomain(forName: suite) }
         let configStore = testConfigStore(suiteName: suite)
         let storeA = SettingsStore(
             userDefaults: defaultsA,
@@ -866,159 +767,140 @@ struct SettingsStoreTests {
 
     @Test
     func `defaults open AI web access to disabled`() throws {
-        let suite = "SettingsStoreTests-openai-web"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(false, forKey: "debugDisableKeychainAccess")
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.openAIWebAccessEnabled == false)
-        #expect(defaults.bool(forKey: "openAIWebAccessEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebAccessEnabled") == false)
         #expect(store.openAIWebBatterySaverEnabled == false)
-        #expect(defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
         #expect(store.codexCookieSource == .off)
     }
 
     @Test
     func `infers open AI web access enabled for legacy configured codex cookies`() throws {
-        let suite = "SettingsStoreTests-openai-web-legacy"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.removeObject(forKey: "openAIWebAccessEnabled")
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: suite)
-        try configStore.save(CodexBarConfig(providers: [
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.removeObject(forKey: "openAIWebAccessEnabled")
+        fixture.defaults.set(false, forKey: "debugDisableKeychainAccess")
+        try fixture.configStore.save(CodexBarConfig(providers: [
             ProviderConfig(id: .codex, cookieSource: .auto),
         ]))
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.openAIWebAccessEnabled == true)
-        #expect(defaults.bool(forKey: "openAIWebAccessEnabled") == true)
+        #expect(fixture.defaults.bool(forKey: "openAIWebAccessEnabled") == true)
         #expect(store.openAIWebBatterySaverEnabled == false)
-        #expect(defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
         #expect(store.codexCookieSource == .auto)
     }
 
     @Test
     func `imports legacy open AI web access defaults key`() throws {
-        let suite = "SettingsStoreTests-openai-web-legacy-key"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.removeObject(forKey: "openAIWebAccessEnabled")
-        defaults.set(false, forKey: "openAIWebAccess")
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: suite)
-        try configStore.save(CodexBarConfig(providers: [
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.removeObject(forKey: "openAIWebAccessEnabled")
+        fixture.defaults.set(false, forKey: "openAIWebAccess")
+        fixture.defaults.set(false, forKey: "debugDisableKeychainAccess")
+        try fixture.configStore.save(CodexBarConfig(providers: [
             ProviderConfig(id: .codex, cookieSource: .auto),
         ]))
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.openAIWebAccessEnabled == false)
-        #expect(defaults.bool(forKey: "openAIWebAccessEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebAccessEnabled") == false)
     }
 
     @Test
     func `infers open AI web access enabled for legacy codex config with implicit auto cookies`() throws {
-        let suite = "SettingsStoreTests-openai-web-legacy-implicit-auto"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.removeObject(forKey: "openAIWebAccessEnabled")
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: suite)
-        try configStore.save(CodexBarConfig(providers: [
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.removeObject(forKey: "openAIWebAccessEnabled")
+        fixture.defaults.set(false, forKey: "debugDisableKeychainAccess")
+        try fixture.configStore.save(CodexBarConfig(providers: [
             ProviderConfig(id: .codex),
         ]))
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.openAIWebAccessEnabled == true)
-        #expect(defaults.bool(forKey: "openAIWebAccessEnabled") == true)
+        #expect(fixture.defaults.bool(forKey: "openAIWebAccessEnabled") == true)
         #expect(store.openAIWebBatterySaverEnabled == false)
-        #expect(defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
         #expect(store.codexCookieSource == .auto)
     }
 
     @Test
     func `disabling open AI web access turns codex cookie source off`() throws {
-        let suite = "SettingsStoreTests-openai-web-toggle"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(false, forKey: "debugDisableKeychainAccess")
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         store.codexCookieSource = .auto
         #expect(store.codexCookieSource == .auto)
 
         store.openAIWebAccessEnabled = false
         #expect(store.codexCookieSource == .off)
-        #expect(defaults.bool(forKey: "openAIWebAccessEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebAccessEnabled") == false)
 
         store.openAIWebAccessEnabled = true
         #expect(store.codexCookieSource == .auto)
-        #expect(defaults.bool(forKey: "openAIWebAccessEnabled") == true)
+        #expect(fixture.defaults.bool(forKey: "openAIWebAccessEnabled") == true)
     }
 
     @Test
     func `open AI web battery saver persists separately from extras availability`() throws {
-        let suite = "SettingsStoreTests-openai-web-battery-saver"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(false, forKey: "debugDisableKeychainAccess")
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(false, forKey: "debugDisableKeychainAccess")
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         #expect(store.openAIWebBatterySaverEnabled == false)
 
         store.openAIWebBatterySaverEnabled = false
-        #expect(defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
+        #expect(fixture.defaults.bool(forKey: "openAIWebBatterySaverEnabled") == false)
 
         store.openAIWebAccessEnabled = true
         #expect(store.openAIWebBatterySaverEnabled == false)
     }
 
     @Test
-    func `menu observation token updates on defaults change`() async throws {
-        let suite = "SettingsStoreTests-observation-defaults"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+    func `codex spark usage visibility defaults on persists and refreshes only menus`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let store = try fixture.makeStore()
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        #expect(store.codexSparkUsageVisible)
+        let backgroundRevision = store.backgroundWorkSettingsRevision
+        let menuDidChange = ObservationFlag()
+        withObservationTracking {
+            _ = store.menuObservationToken
+        } onChange: {
+            menuDidChange.set()
+        }
+        store.codexSparkUsageVisible = false
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        #expect(store.backgroundWorkSettingsRevision == backgroundRevision)
+        #expect(menuDidChange.get())
+
+        let reloaded = try fixture.makeStore()
+        #expect(reloaded.codexSparkUsageVisible == false)
+    }
+
+    @Test
+    func `menu observation token updates on defaults change`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+
+        let store = try fixture.makeStore()
 
         let didChange = ObservationFlag()
 
@@ -1035,17 +917,32 @@ struct SettingsStoreTests {
     }
 
     @Test
-    func `menu observation token ignores merged switcher selection churn`() async throws {
-        let suite = "SettingsStoreTests-observation-switcher-selection"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+    func `menu observation token updates on cost summary display style changes`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
+
+        let didChange = ObservationFlag()
+
+        withObservationTracking {
+            _ = store.menuObservationToken
+        } onChange: {
+            didChange.set()
+        }
+
+        store.costSummaryDisplayStyle = .costSubmenu
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        #expect(didChange.get() == true)
+    }
+
+    @Test
+    func `menu observation token ignores merged switcher selection churn`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+
+        let store = try fixture.makeStore()
 
         let didChange = ObservationFlag()
 
@@ -1064,16 +961,10 @@ struct SettingsStoreTests {
 
     @Test
     func `menu observation token updates on per-window quota threshold changes`() async throws {
-        let suite = "SettingsStoreTests-observation-quota-threshold-windows"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         func expectObservation(
             for window: QuotaWarningWindow,
@@ -1097,44 +988,55 @@ struct SettingsStoreTests {
     }
 
     @Test
-    func `menu observation token updates on weekly progress work days changes`() async throws {
-        let suite = "SettingsStoreTests-observation-weekly-progress-work-days"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+    func `quota warning threshold setters ignore unchanged values`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
+        store.setQuotaWarningThresholds(.session, thresholds: [70, 30])
 
         let didChange = ObservationFlag()
-
         withObservationTracking {
             _ = store.menuObservationToken
         } onChange: {
             didChange.set()
         }
 
-        store.weeklyProgressWorkDays = 5
-        try? await Task.sleep(nanoseconds: 50_000_000)
+        store.setQuotaWarningThresholds(.session, thresholds: [70, 30])
+        try await Task.sleep(nanoseconds: 50_000_000)
 
-        #expect(didChange.get() == true)
+        #expect(didChange.get() == false)
+    }
+
+    @Test
+    func `menu observation token updates on workday display changes`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+
+        let store = try fixture.makeStore()
+
+        func expectObservation(_ update: () -> Void) async {
+            let didChange = ObservationFlag()
+            withObservationTracking {
+                _ = store.menuObservationToken
+            } onChange: {
+                didChange.set()
+            }
+            update()
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            #expect(didChange.get() == true)
+        }
+
+        await expectObservation { store.weeklyProgressWorkDays = 5 }
+        await expectObservation { store.workdayTickAppearance = .highContrast }
     }
 
     @Test
     func `config backed settings trigger observation`() async throws {
-        let suite = "SettingsStoreTests-observation-config"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         let didChange = ObservationFlag()
 
@@ -1152,16 +1054,10 @@ struct SettingsStoreTests {
 
     @Test
     func `menu observation token updates on codex active source change`() async throws {
-        let suite = "SettingsStoreTests-observation-codex-active-source"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         let didChange = ObservationFlag()
 
@@ -1179,70 +1075,47 @@ struct SettingsStoreTests {
 
     @Test
     func `provider order defaults to all cases`() throws {
-        let suite = "SettingsStoreTests-providerOrder-default"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
-        #expect(store.orderedProviders() == UsageProvider.allCases)
+        #expect(store.orderedProviders() == UsageProvider.allCases.map(\.instanceID))
     }
 
     @Test
     func `provider order persists and appends new providers`() throws {
-        let suite = "SettingsStoreTests-providerOrder-persist"
-        let defaultsA = try #require(UserDefaults(suiteName: suite))
-        defaultsA.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
         // Partial list to mimic "older version" missing providers.
         let config = CodexBarConfig(providers: [
             ProviderConfig(id: .gemini),
             ProviderConfig(id: .codex),
         ])
-        try configStore.save(config)
+        try fixture.configStore.save(config)
 
-        let storeA = SettingsStore(
-            userDefaults: defaultsA,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeA = try fixture.makeStore()
 
         let legacyOrder: [UsageProvider] = [.gemini, .codex]
         let appendedProviders = UsageProvider.allCases.filter { !legacyOrder.contains($0) }
-        #expect(storeA.orderedProviders() == legacyOrder + appendedProviders)
+        #expect(storeA.orderedProviders() == (legacyOrder + appendedProviders).map(\.instanceID))
 
         // Move one provider; ensure it's persisted across instances.
         let antigravityIndex = try #require(storeA.orderedProviders().firstIndex(of: .antigravity))
         storeA.moveProvider(fromOffsets: IndexSet(integer: antigravityIndex), toOffset: 0)
 
-        let defaultsB = try #require(UserDefaults(suiteName: suite))
-        let storeB = SettingsStore(
-            userDefaults: defaultsB,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let storeB = try fixture.makeStore(reopenDefaults: true)
 
         #expect(storeB.orderedProviders().first == .antigravity)
     }
 
     @Test
     func `setting alibaba API key enables provider`() throws {
-        let suite = "SettingsStoreTests-alibaba-enable-on-token"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         let metadata = try #require(ProviderDescriptorRegistry.metadata[.alibaba])
         store.setProviderEnabled(provider: .alibaba, metadata: metadata, enabled: false)
@@ -1254,23 +1127,92 @@ struct SettingsStoreTests {
 
     @Test
     func `alibaba provider auto enables on startup when token exists`() throws {
-        let suite = "SettingsStoreTests-alibaba-auto-enable-startup"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defaults.removePersistentDomain(forName: suite)
-        let configStore = testConfigStore(suiteName: suite)
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
 
         let config = CodexBarConfig(providers: [
             ProviderConfig(id: .alibaba, enabled: false, apiKey: "cpk-startup-token"),
         ])
-        try configStore.save(config)
+        try fixture.configStore.save(config)
 
-        let store = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
-            zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+        let store = try fixture.makeStore()
 
         let metadata = try #require(ProviderDescriptorRegistry.metadata[.alibaba])
         #expect(store.isProviderEnabled(provider: .alibaba, metadata: metadata))
+    }
+
+    @Test
+    func `cost summary display style defaults to both and persists`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
+
+        #expect(storeA.costSummaryDisplayStyle == .both)
+
+        storeA.costSummaryDisplayStyle = .costSubmenu
+
+        let storeB = try fixture.makeStore(reopenDefaults: true)
+
+        #expect(storeB.costSummaryDisplayStyle == .costSubmenu)
+
+        storeB.costSummaryDisplayStyleRaw = "legacy-style"
+        #expect(storeB.costSummaryDisplayStyle == .both)
+    }
+
+    @Test
+    func `missing cost summary display style preserves existing enabled cost summary`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        fixture.defaults.set(true, forKey: "tokenCostUsageEnabled")
+        fixture.defaults.removeObject(forKey: "costSummaryDisplayStyle")
+
+        let store = try fixture.makeStore()
+
+        #expect(store.costSummaryDisplayStyle == .both)
+        #expect(fixture.defaults.string(forKey: "costSummaryDisplayStyle") == CostSummaryDisplayStyle.both.rawValue)
+    }
+
+    @Test
+    func `enabling cost summary preserves both display style across relaunch`() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let storeA = try fixture.makeStore()
+
+        #expect(storeA.costSummaryDisplayStyle == .both)
+        #expect(fixture.defaults.string(forKey: "costSummaryDisplayStyle") == nil)
+
+        storeA.costUsageEnabled = true
+
+        #expect(storeA.costSummaryDisplayStyle == .both)
+        #expect(fixture.defaults.string(forKey: "costSummaryDisplayStyle") == nil)
+
+        let storeB = try fixture.makeStore(reopenDefaults: true)
+
+        #expect(storeB.costSummaryDisplayStyle == .both)
+    }
+
+    @MainActor
+    private struct Fixture {
+        let suite = "SettingsStoreTests-\(UUID().uuidString)"
+        let defaults: UserDefaults
+        let configStore: CodexBarConfigStore
+
+        init() throws {
+            self.defaults = try #require(UserDefaults(suiteName: self.suite))
+            self.configStore = testConfigStore(suiteName: self.suite)
+        }
+
+        func makeStore(reopenDefaults: Bool = false) throws -> SettingsStore {
+            let defaults = try reopenDefaults ? #require(UserDefaults(suiteName: self.suite)) : self.defaults
+            return SettingsStore(
+                userDefaults: defaults,
+                configStore: self.configStore,
+                zaiTokenStore: NoopZaiTokenStore(),
+                syntheticTokenStore: NoopSyntheticTokenStore())
+        }
+
+        func cleanup() {
+            self.defaults.removePersistentDomain(forName: self.suite)
+        }
     }
 }

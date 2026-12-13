@@ -1,11 +1,16 @@
-import CodexBarCore
 import Foundation
 import Testing
+@testable import CodexBarCore
 
 @Suite(.serialized)
 struct CodexOpenAIWorkspaceResolverTests {
-    @Test
-    func `resolver returns workspace identity and sends expected headers`() async throws {
+    @Test(arguments: [
+        ("Team Alpha", " account-live ", "Team Alpha"),
+        ("   ", "account-live", "Personal"),
+    ])
+    func `resolver normalizes workspace identity and sends expected headers`(
+        name: String, accountID: String, expectedLabel: String) async throws
+    {
         defer {
             CodexOpenAIWorkspaceStubURLProtocol.handler = nil
             CodexOpenAIWorkspaceStubURLProtocol.requests = []
@@ -22,7 +27,7 @@ struct CodexOpenAIWorkspaceResolverTests {
             let data = Data("""
             {
               "items": [
-                { "id": "account-live", "name": "Team Alpha" }
+                { "id": "account-live", "name": "\(name)" }
               ]
             }
             """.utf8)
@@ -36,14 +41,14 @@ struct CodexOpenAIWorkspaceResolverTests {
             accessToken: "access-token",
             refreshToken: "refresh-token",
             idToken: nil,
-            accountId: " account-live ",
+            accountId: accountID,
             lastRefresh: nil)
 
         let identity = try await CodexOpenAIWorkspaceResolver.resolve(credentials: credentials, session: session)
 
         #expect(identity == CodexOpenAIWorkspaceIdentity(
             workspaceAccountID: "account-live",
-            workspaceLabel: "Team Alpha"))
+            workspaceLabel: expectedLabel))
         #expect(CodexOpenAIWorkspaceStubURLProtocol.requests.count == 1)
         #expect(CodexOpenAIWorkspaceStubURLProtocol.requests.first?.value(forHTTPHeaderField: "Authorization")
             == "Bearer access-token")
@@ -54,43 +59,30 @@ struct CodexOpenAIWorkspaceResolverTests {
     }
 
     @Test
-    func `resolver returns personal when account name is empty`() async throws {
-        defer {
-            CodexOpenAIWorkspaceStubURLProtocol.handler = nil
-            CodexOpenAIWorkspaceStubURLProtocol.requests = []
-        }
-        CodexOpenAIWorkspaceStubURLProtocol.requests = []
-
-        CodexOpenAIWorkspaceStubURLProtocol.handler = { request in
-            let requestURL = try #require(request.url)
-            let response = HTTPURLResponse(
-                url: requestURL,
+    func `resolver default uses isolated authenticated transport`() async throws {
+        let transport = ProviderHTTPTransportStub { request in
+            #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(
+                url: url,
                 statusCode: 200,
                 httpVersion: nil,
-                headerFields: nil)!
-            let data = Data("""
-            {
-              "items": [
-                { "id": "account-live", "name": "   " }
-              ]
-            }
-            """.utf8)
-            return (response, data)
+                headerFields: ["Cache-Control": "public, max-age=300"]))
+            return (Data(#"{"items":[{"id":"account-live","name":"Team Alpha"}]}"#.utf8), response)
         }
-
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [CodexOpenAIWorkspaceStubURLProtocol.self]
-        let session = URLSession(configuration: config)
         let credentials = CodexOAuthCredentials(
-            accessToken: "access-token",
-            refreshToken: "refresh-token",
+            accessToken: "test-a",
+            refreshToken: "test-r",
             idToken: nil,
             accountId: "account-live",
             lastRefresh: nil)
 
-        let identity = try await CodexOpenAIWorkspaceResolver.resolve(credentials: credentials, session: session)
+        let identity = try await CodexAuthenticatedHTTPTransport.$overrideForTesting.withValue(transport) {
+            try await CodexOpenAIWorkspaceResolver.resolve(credentials: credentials)
+        }
 
-        #expect(identity?.workspaceLabel == "Personal")
+        #expect(identity?.workspaceLabel == "Team Alpha")
+        #expect(await transport.requests().count == 1)
     }
 
     @Test
@@ -113,7 +105,11 @@ struct CodexOpenAIWorkspaceResolverTests {
 
 final class CodexOpenAIWorkspaceStubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var requests: [URLRequest] = []
-    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?
+    private static let _handlerBox = LockIsolated<(@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))?>(nil)
+    static var handler: (@Sendable (URLRequest) throws -> (HTTPURLResponse, Data))? {
+        get { Self._handlerBox.value }
+        set { Self._handlerBox.setValue(newValue) }
+    }
 
     override static func canInit(with request: URLRequest) -> Bool {
         true

@@ -117,3 +117,42 @@ public struct DeepSeekBalanceHistoryStore: Sendable {
         self.defaults.removeObject(forKey: Self.defaultsKey)
     }
 }
+
+/// Fork: numeric DeepSeek balance and spend figures carried live on `UsageSnapshot` for the
+/// stacked `S:`/`B:` menu-bar tile and the dropdown card. Never persisted.
+public struct DeepSeekBalanceDisplay: Sendable, Equatable {
+    public let currency: String
+    public let totalBalance: Double?
+    public let grantedBalance: Double?
+    public let toppedUpBalance: Double?
+    public let isAvailable: Bool
+    /// Rolling last-24h spend from locally sampled balance deltas; nil until history warms.
+    public let last24hCost: Double?
+    /// Platform-reported spend for today / the current period (nil without a Platform session).
+    public let todayCost: Double?
+    public let currentMonthCost: Double?
+
+    public init(
+        currency: String,
+        totalBalance: Double?,
+        grantedBalance: Double?,
+        toppedUpBalance: Double?,
+        isAvailable: Bool,
+        last24hCost: Double?,
+        todayCost: Double?,
+        currentMonthCost: Double?)
+    {
+        self.currency = currency
+        self.totalBalance = totalBalance
+        self.grantedBalance = grantedBalance
+        self.toppedUpBalance = toppedUpBalance
+        self.isAvailable = isAvailable
+        self.last24hCost = last24hCost
+        self.todayCost = todayCost
+        self.currentMonthCost = currentMonthCost
+    }
+
+    public var currencySymbol: String {
+        self.currency == "CNY" ? "¥" : "$"
+    }
+}

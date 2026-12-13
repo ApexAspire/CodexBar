@@ -1,9 +1,106 @@
-import CodexBarCore
+import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import CodexBar
+@testable import CodexBarCore
 
 struct MenuCardAntigravityTests {
+    @MainActor
+    @Test
+    func `documented CLI quota has no retired account label and renders synthetic proof`() throws {
+        let parsed = try AntigravityStatusProbe.parseQuotaSummaryResponse(
+            Data(antigravityQuotaSummaryJSON().utf8))
+        let now = Date(timeIntervalSince1970: 1_781_507_200)
+        let snapshot = try AntigravityStatusSnapshot.usageSnapshot(
+            from: #require(parsed.quotaSummary), accountEmail: nil, accountPlan: nil, updatedAt: now)
+        for before in [true, false] {
+            let usage = before ? snapshot.withAccountLabel("saved-account@example.test", for: .antigravity) : snapshot
+            let model = UsageMenuCardView.Model.make(.init(
+                provider: .antigravity,
+                metadata: AntigravityProviderDescriptor.descriptor.metadata,
+                snapshot: usage,
+                credits: nil,
+                creditsError: nil,
+                dashboardError: nil,
+                tokenSnapshot: nil,
+                tokenError: nil,
+                account: AccountInfo(email: nil, plan: nil),
+                isRefreshing: false,
+                lastError: nil,
+                usageBarsShowUsed: false,
+                resetTimeDisplayStyle: .countdown,
+                tokenCostUsageEnabled: false,
+                showOptionalCreditsAndExtraUsage: true,
+                sourceLabel: before ? "oauth" : "cli",
+                hidePersonalInfo: false,
+                now: now))
+            #expect(model.metrics.count == 4)
+            #expect(model.email == (before ? "saved-account@example.test" : ""))
+            guard let directory = ProcessInfo.processInfo.environment["CODEXBAR_ANTIGRAVITY_CLI_MENU_PROOF_DIR"] else {
+                continue
+            }
+            let environment = ProcessInfo.processInfo.environment
+            try #require(environment["CODEXBAR_SUPPRESS_TEST_KEYCHAIN_ACCESS"] == "1")
+            try #require(environment["CODEXBAR_TEST_CODEX_FILE_ISOLATION"] == "1")
+            let output = URL(fileURLWithPath: directory)
+            try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            try CodexBarLocalizationOverride.$appLanguage.withValue("en") {
+                let renderer = ImageRenderer(content: UsageMenuCardView(
+                    model: model, width: StatusItemController.menuCardBaseWidth)
+                    .padding(12)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .environment(\.colorScheme, .light)
+                    .environment(\.locale, Locale(identifier: "en_US")))
+                renderer.scale = 2
+                let bitmap = try NSBitmapImageRep(cgImage: #require(renderer.cgImage))
+                let data = try #require(bitmap.representation(using: .png, properties: [:]))
+                try data
+                    .write(to: output.appendingPathComponent(before ? "menu-before-synthetic.png" : "menu-after.png"))
+            }
+        }
+    }
+
+    @Test
+    func `antigravity identity only snapshot shows limits unavailable`() throws {
+        let now = Date(timeIntervalSince1970: 1_742_771_200)
+        let metadata = try #require(ProviderDefaults.metadata[.antigravity])
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: "user@example.com",
+                accountOrganization: nil,
+                loginMethod: "Paid"))
+
+        let model = UsageMenuCardView.Model.make(.init(
+            provider: .antigravity,
+            metadata: metadata,
+            snapshot: snapshot,
+            credits: nil,
+            creditsError: nil,
+            dashboardError: nil,
+            tokenSnapshot: nil,
+            tokenError: nil,
+            account: AccountInfo(email: nil, plan: nil),
+            isRefreshing: false,
+            lastError: nil,
+            usageBarsShowUsed: false,
+            resetTimeDisplayStyle: .countdown,
+            tokenCostUsageEnabled: false,
+            showOptionalCreditsAndExtraUsage: true,
+            hidePersonalInfo: false,
+            now: now))
+
+        #expect(model.metrics.isEmpty)
+        #expect(model.placeholder == "Limits not available")
+        #expect(model.subtitleStyle == .info)
+        #expect(model.email == "user@example.com")
+        #expect(model.planText == "Paid")
+    }
+
     @Test
     func `antigravity metrics omit missing groups`() throws {
         let now = Date()
@@ -30,7 +127,6 @@ struct MenuCardAntigravityTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -45,9 +141,55 @@ struct MenuCardAntigravityTests {
             now: now))
 
         #expect(model.metrics.count == 1)
-        #expect(model.metrics.map(\.title) == ["Gemini"])
+        #expect(model.metrics.map(\.title) == ["Gemini Models"])
         #expect(model.metrics[0].percent == 95)
         #expect(model.metrics[0].percentLabel == "95% left")
+    }
+
+    @Test(arguments: [false, true])
+    func `antigravity family row forecasts only an explicit session duration`(hasDuration: Bool) throws {
+        let now = Date(timeIntervalSince1970: 0)
+        let window = RateWindow(
+            usedPercent: 80,
+            windowMinutes: hasDuration ? 300 : nil,
+            resetsAt: now.addingTimeInterval(2 * 3600),
+            resetDescription: nil)
+        let snapshot = UsageSnapshot(
+            primary: window,
+            secondary: nil,
+            tertiary: nil,
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: nil,
+                accountOrganization: nil,
+                loginMethod: "Pro"))
+        let metadata = try #require(ProviderDefaults.metadata[.antigravity])
+
+        let model = UsageMenuCardView.Model.make(.init(
+            provider: .antigravity,
+            metadata: metadata,
+            snapshot: snapshot,
+            credits: nil,
+            creditsError: nil,
+            dashboardError: nil,
+            tokenSnapshot: nil,
+            tokenError: nil,
+            account: AccountInfo(email: nil, plan: nil),
+            isRefreshing: false,
+            lastError: nil,
+            usageBarsShowUsed: false,
+            resetTimeDisplayStyle: .countdown,
+            tokenCostUsageEnabled: false,
+            showOptionalCreditsAndExtraUsage: true,
+            hidePersonalInfo: false,
+            now: now))
+
+        #expect(snapshot.primary?.windowMinutes == (hasDuration ? 300 : nil))
+        #expect(model.metrics[0].percent == 20)
+        #expect(model.metrics.map(\.detailLeftText) == [hasDuration ? "20% in deficit" : nil])
+        #expect(model.metrics.map(\.detailRightText) == [hasDuration ? "Projected empty in 45m" : nil])
+        #expect(model.metrics[0].pacePercent == (hasDuration ? 40 : nil))
     }
 
     @Test
@@ -86,7 +228,6 @@ struct MenuCardAntigravityTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -100,7 +241,7 @@ struct MenuCardAntigravityTests {
             hidePersonalInfo: false,
             now: now))
 
-        #expect(model.metrics.map(\.title) == ["Gemini", "Claude + GPT"])
+        #expect(model.metrics.map(\.title) == ["Gemini Models", "Claude and GPT"])
         #expect(!model.metrics.contains { $0.title == "Gemini 3.1 Pro (Low)" })
     }
 
@@ -147,7 +288,6 @@ struct MenuCardAntigravityTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -162,8 +302,8 @@ struct MenuCardAntigravityTests {
             now: now))
 
         #expect(model.metrics.map(\.title) == [
-            "Gemini",
-            "Claude + GPT",
+            "Gemini Models",
+            "Claude and GPT",
         ])
         #expect(model.metrics.map(\.percentLabel) == [
             "50% left",
@@ -203,7 +343,6 @@ struct MenuCardAntigravityTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -219,7 +358,7 @@ struct MenuCardAntigravityTests {
 
         // Distinct extra windows remain visible even with optional extras disabled.
         #expect(model.metrics.contains { $0.title == "Experimental Tool" })
-        #expect(model.metrics.contains { $0.title == "Gemini" })
+        #expect(model.metrics.contains { $0.title == "Gemini Models" })
     }
 
     @Test
@@ -240,16 +379,16 @@ struct MenuCardAntigravityTests {
             extraRateWindows: [
                 NamedRateWindow(
                     id: "antigravity-quota-summary-gemini-5h",
-                    title: "Gemini Session",
+                    title: "Gemini Models Five Hour Limit",
                     window: RateWindow(
                         usedPercent: 9,
                         windowMinutes: 300,
-                        resetsAt: nil,
+                        resetsAt: now.addingTimeInterval(7200),
                         resetDescription: "You have used some of your 5-hour limit, it will fully refresh in "
                             + "4 hours.")),
                 NamedRateWindow(
                     id: "antigravity-quota-summary-gemini-weekly",
-                    title: "Gemini Weekly",
+                    title: "Gemini Models Weekly Limit",
                     window: RateWindow(
                         usedPercent: 18,
                         windowMinutes: 10080,
@@ -257,7 +396,7 @@ struct MenuCardAntigravityTests {
                         resetDescription: "You have used some of your weekly limit, it will fully refresh in 5 days.")),
                 NamedRateWindow(
                     id: "antigravity-quota-summary-3p-5h",
-                    title: "Claude + GPT Session",
+                    title: "Claude and GPT models Five Hour Limit",
                     window: RateWindow(
                         usedPercent: 27,
                         windowMinutes: 300,
@@ -266,7 +405,7 @@ struct MenuCardAntigravityTests {
                             + "3 hours.")),
                 NamedRateWindow(
                     id: "antigravity-quota-summary-3p-weekly",
-                    title: "Claude + GPT Weekly",
+                    title: "Claude and GPT models Weekly Limit",
                     window: RateWindow(
                         usedPercent: 36,
                         windowMinutes: 10080,
@@ -287,7 +426,6 @@ struct MenuCardAntigravityTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -308,10 +446,10 @@ struct MenuCardAntigravityTests {
             "antigravity-quota-summary-3p-weekly",
         ])
         #expect(model.metrics.map(\.title) == [
-            "Gemini Session",
-            "Gemini Weekly",
-            "Claude + GPT Session",
-            "Claude + GPT Weekly",
+            "Gemini Models Five Hour Limit",
+            "Gemini Models Weekly Limit",
+            "Claude and GPT models Five Hour Limit",
+            "Claude and GPT models Weekly Limit",
         ])
         #expect(model.metrics.map(\.percentLabel) == [
             "91% left",
@@ -319,7 +457,73 @@ struct MenuCardAntigravityTests {
             "73% left",
             "64% left",
         ])
+        #expect(model.metrics[0].resetText == "Resets in 2h")
         #expect(model.metrics[2].resetText == "Resets in 3 hours")
+    }
+
+    @Test
+    func `antigravity quota summary rows render pace details`() throws {
+        let now = Date(timeIntervalSince1970: 0)
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            tertiary: nil,
+            extraRateWindows: [
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-gemini-5h",
+                    title: "Gemini Models Five Hour Limit",
+                    window: RateWindow(
+                        usedPercent: 80,
+                        windowMinutes: 300,
+                        resetsAt: now.addingTimeInterval(2 * 3600),
+                        resetDescription: nil)),
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-gemini-weekly",
+                    title: "Gemini Models Weekly Limit",
+                    window: RateWindow(
+                        usedPercent: 50,
+                        windowMinutes: 10080,
+                        resetsAt: now.addingTimeInterval(4 * 24 * 3600),
+                        resetDescription: nil)),
+            ],
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: nil,
+                accountOrganization: nil,
+                loginMethod: "Pro"))
+        let metadata = try #require(ProviderDefaults.metadata[.antigravity])
+
+        let model = UsageMenuCardView.Model.make(.init(
+            provider: .antigravity,
+            metadata: metadata,
+            snapshot: snapshot,
+            credits: nil,
+            creditsError: nil,
+            dashboardError: nil,
+            tokenSnapshot: nil,
+            tokenError: nil,
+            account: AccountInfo(email: nil, plan: nil),
+            isRefreshing: false,
+            lastError: nil,
+            usageBarsShowUsed: false,
+            resetTimeDisplayStyle: .countdown,
+            tokenCostUsageEnabled: false,
+            showOptionalCreditsAndExtraUsage: false,
+            hidePersonalInfo: false,
+            now: now))
+
+        #expect(model.metrics.map(\.detailLeftText) == [
+            "20% in deficit",
+            "7% in deficit",
+        ])
+        #expect(model.metrics.map(\.detailRightText) == [
+            "Projected empty in 45m",
+            "Runs out in 3d",
+        ])
+        #expect(model.metrics[0].pacePercent == 40)
+        #expect(abs((model.metrics[1].pacePercent ?? 0) - (400.0 / 7.0)) < 0.01)
+        #expect(model.metrics.map(\.paceOnTop) == [false, false])
     }
 
     @Test
@@ -348,7 +552,6 @@ struct MenuCardAntigravityTests {
             snapshot: snapshot,
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -363,8 +566,234 @@ struct MenuCardAntigravityTests {
             now: now))
 
         #expect(model.metrics.count == 1)
-        #expect(model.metrics[0].title == "Gemini")
+        #expect(model.metrics[0].title == "Gemini Models")
         #expect(model.metrics[0].percent == 5)
         #expect(model.metrics[0].percentLabel == "5% used")
+    }
+
+    @Test
+    func `antigravity quota summary hides an untouched model family`() throws {
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Claude/GPT 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(id: "3p-weekly", title: "Claude/GPT weekly", usedPercent: 0, weekly: true),
+            ],
+            now: now)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+        ])
+    }
+
+    @Test
+    func `antigravity quota summary keeps a family with unknown usage`() throws {
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Claude/GPT 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(
+                    id: "3p-weekly",
+                    title: "Claude/GPT weekly",
+                    usedPercent: 0,
+                    weekly: true,
+                    usageKnown: false),
+            ],
+            now: now)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-3p-5h",
+            "antigravity-quota-summary-3p-weekly",
+        ])
+    }
+
+    @Test
+    func `antigravity quota summary keeps every family when all are untouched`() throws {
+        // Right after a weekly reset every lane sits at zero; the card must not render empty.
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 0, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Claude/GPT 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(id: "3p-weekly", title: "Claude/GPT weekly", usedPercent: 0, weekly: true),
+            ],
+            now: now)
+
+        #expect(model.metrics.count == 4)
+    }
+
+    @Test
+    func `antigravity keeps a renamed third party pair together`() throws {
+        // The bucket ID carries the family, so a group title that never says Claude or GPT must still
+        // pair its lanes; otherwise a freshly reset weekly lane would hide beside an active 5-hour lane.
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Third-party models 5-hour", usedPercent: 27),
+                Self.quotaSummaryWindow(
+                    id: "3p-weekly",
+                    title: "Third-party models weekly",
+                    usedPercent: 0,
+                    weekly: true),
+            ],
+            now: now)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-3p-5h",
+            "antigravity-quota-summary-3p-weekly",
+        ])
+    }
+
+    @Test
+    func `antigravity hides a renamed third party pair when it is untouched`() throws {
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Third-party models 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(
+                    id: "3p-weekly",
+                    title: "Third-party models weekly",
+                    usedPercent: 0,
+                    weekly: true),
+            ],
+            now: now)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+        ])
+    }
+
+    @Test
+    func `antigravity keeps an unfamiliar family pair together`() throws {
+        // Neither the ID nor the title names a known family, so the title fallback decides. Titles render
+        // as a group title plus a bucket title, and the fallback must drop the bucket half to pair lanes.
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "grok-5h", title: "Grok 5-hour", usedPercent: 30),
+                Self.quotaSummaryWindow(id: "grok-weekly", title: "Grok weekly", usedPercent: 0, weekly: true),
+            ],
+            now: now)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-grok-5h",
+            "antigravity-quota-summary-grok-weekly",
+        ])
+    }
+
+    @Test
+    func `antigravity hides an unfamiliar family pair when it is untouched`() throws {
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "grok-5h", title: "Grok 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(id: "grok-weekly", title: "Grok weekly", usedPercent: 0, weekly: true),
+            ],
+            now: now)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+        ])
+    }
+
+    @Test
+    func `antigravity provider details keep every family`() throws {
+        // Provider details is the diagnostic surface, so it lists lanes the menu curates away.
+        let now = Date(timeIntervalSince1970: 1_735_000_000)
+        let model = try Self.quotaSummaryModel(
+            windows: [
+                Self.quotaSummaryWindow(id: "gemini-5h", title: "Gemini 5-hour", usedPercent: 1),
+                Self.quotaSummaryWindow(id: "gemini-weekly", title: "Gemini weekly", usedPercent: 4, weekly: true),
+                Self.quotaSummaryWindow(id: "3p-5h", title: "Claude/GPT 5-hour", usedPercent: 0),
+                Self.quotaSummaryWindow(id: "3p-weekly", title: "Claude/GPT weekly", usedPercent: 0, weekly: true),
+            ],
+            now: now,
+            showsAllUsageLanes: true)
+
+        #expect(model.metrics.map(\.id) == [
+            "antigravity-quota-summary-gemini-5h",
+            "antigravity-quota-summary-gemini-weekly",
+            "antigravity-quota-summary-3p-5h",
+            "antigravity-quota-summary-3p-weekly",
+        ])
+    }
+
+    private static func quotaSummaryWindow(
+        id: String,
+        title: String,
+        usedPercent: Double,
+        weekly: Bool = false,
+        usageKnown: Bool = true) -> NamedRateWindow
+    {
+        NamedRateWindow(
+            id: "antigravity-quota-summary-\(id)",
+            title: title,
+            window: RateWindow(
+                usedPercent: usedPercent,
+                windowMinutes: weekly ? 10080 : 300,
+                resetsAt: nil,
+                resetDescription: nil),
+            usageKnown: usageKnown)
+    }
+
+    private static func quotaSummaryModel(
+        windows: [NamedRateWindow],
+        now: Date,
+        showsAllUsageLanes: Bool = false) throws -> UsageMenuCardView.Model
+    {
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            tertiary: nil,
+            extraRateWindows: windows,
+            updatedAt: now,
+            identity: ProviderIdentitySnapshot(
+                providerID: .antigravity,
+                accountEmail: nil,
+                accountOrganization: nil,
+                loginMethod: "Google AI Pro"))
+        let metadata = try #require(ProviderDefaults.metadata[.antigravity])
+
+        return UsageMenuCardView.Model.make(.init(
+            provider: .antigravity,
+            metadata: metadata,
+            snapshot: snapshot,
+            credits: nil,
+            creditsError: nil,
+            dashboardError: nil,
+            tokenSnapshot: nil,
+            tokenError: nil,
+            account: AccountInfo(email: nil, plan: nil),
+            isRefreshing: false,
+            lastError: nil,
+            usageBarsShowUsed: true,
+            resetTimeDisplayStyle: .countdown,
+            tokenCostUsageEnabled: false,
+            showOptionalCreditsAndExtraUsage: false,
+            showsAllUsageLanes: showsAllUsageLanes,
+            hidePersonalInfo: false,
+            now: now))
     }
 }

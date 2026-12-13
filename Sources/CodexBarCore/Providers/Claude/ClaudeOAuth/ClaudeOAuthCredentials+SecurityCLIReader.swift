@@ -5,11 +5,14 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 extension ClaudeOAuthCredentialsStore {
     private static let securityBinaryPath = "/usr/bin/security"
     private static let securityCLIReadTimeout: TimeInterval = 1.5
+    static let isolatedSecurityCLIKeychainEnvironmentKey = "CODEXBAR_CLAUDE_SECURITY_CLI_KEYCHAIN"
 
     struct SecurityCLIReadRequest {
         let account: String?
@@ -25,6 +28,7 @@ extension ClaudeOAuthCredentialsStore {
     #if os(macOS)
     private enum SecurityCLIReadError: Error {
         case binaryUnavailable
+        case isolatedKeychainUnavailable
         case launchFailed
         case timedOut
         case nonZeroExit(status: Int32, stderrLength: Int)
@@ -38,94 +42,88 @@ extension ClaudeOAuthCredentialsStore {
     }
 
     /// Attempts a Claude keychain read via `/usr/bin/security` when the experimental reader is enabled.
-    /// - Important: `interaction` is diagnostics context only and does not gate CLI execution.
+    /// The external reader follows the stored prompt policy because `security` can prompt.
     static func loadFromClaudeKeychainViaSecurityCLIIfEnabled(
         interaction: ProviderInteraction,
         readStrategy: ClaudeOAuthKeychainReadStrategy = ClaudeOAuthKeychainReadStrategyPreference.current())
         -> Data?
     {
+        guard let sanitized = self.readRawClaudeKeychainPayloadViaSecurityCLIIfEnabled(
+            interaction: interaction,
+            readStrategy: readStrategy)
+        else {
+            return nil
+        }
+
+        let interactionMetadata = interaction == .userInitiated ? "user" : "background"
+        let parsedCredentials: ClaudeOAuthCredentials
+        do {
+            parsedCredentials = try ClaudeOAuthCredentials.parse(data: sanitized)
+        } catch {
+            self.log.warning(
+                "Claude keychain security CLI output invalid; falling back",
+                metadata: [
+                    "reader": "securityCLI",
+                    "callerInteraction": interactionMetadata,
+                    "payload_bytes": "\(sanitized.count)",
+                    "parse_error_type": String(describing: type(of: error)),
+                ])
+            return nil
+        }
+
+        var metadata: [String: String] = [
+            "reader": "securityCLI",
+            "callerInteraction": interactionMetadata,
+            "payload_bytes": "\(sanitized.count)",
+        ]
+        for (key, value) in parsedCredentials.diagnosticsMetadata(now: Date()) {
+            metadata[key] = value
+        }
+        self.log.debug(
+            "Claude keychain security CLI read succeeded",
+            metadata: metadata)
+        return sanitized
+    }
+
+    static func readRawClaudeKeychainPayloadViaSecurityCLIIfEnabled(
+        interaction: ProviderInteraction,
+        readStrategy: ClaudeOAuthKeychainReadStrategy = ClaudeOAuthKeychainReadStrategyPreference.current(),
+        environment: [String: String] = ProcessInfo.processInfo.environment)
+        -> Data?
+    {
         guard self.shouldPreferSecurityCLIKeychainRead(readStrategy: readStrategy) else { return nil }
+        // `/usr/bin/security` is not constrained by Security.framework's no-UI flags. Keep the ownership gate at
+        // the process-launch boundary so no caller can bypass it by selecting the experimental reader.
+        guard self.keychainAccessAllowed else { return nil }
+        let mode = ClaudeOAuthKeychainPromptPreference.storedMode()
+        guard mode == .always || mode == .onlyOnUserAction && interaction == .userInitiated else { return nil }
         let interactionMetadata = interaction == .userInitiated ? "user" : "background"
 
         do {
             let preferredAccount = self.preferredClaudeKeychainAccountForSecurityCLIRead(
                 interaction: interaction)
-            let output: Data
-            let status: Int32
-            let stderrLength: Int
-            let durationMs: Double
-            #if DEBUG
-            if let override = self.taskSecurityCLIReadOverride ?? self.securityCLIReadOverride {
-                switch override {
-                case let .data(data):
-                    output = data ?? Data()
-                    status = 0
-                    stderrLength = 0
-                    durationMs = 0
-                case .timedOut:
-                    throw SecurityCLIReadError.timedOut
-                case .nonZeroExit:
-                    throw SecurityCLIReadError.nonZeroExit(status: 1, stderrLength: 0)
-                case let .dynamic(read):
-                    output = read(SecurityCLIReadRequest(account: preferredAccount)) ?? Data()
-                    status = 0
-                    stderrLength = 0
-                    durationMs = 0
-                }
-            } else {
-                let result = try self.runClaudeSecurityCLIRead(
-                    timeout: self.securityCLIReadTimeout,
-                    account: preferredAccount)
-                output = result.stdout
-                status = result.status
-                stderrLength = result.stderrLength
-                durationMs = result.durationMs
-            }
-            #else
             let result = try self.runClaudeSecurityCLIRead(
                 timeout: self.securityCLIReadTimeout,
-                account: preferredAccount)
-            output = result.stdout
-            status = result.status
-            stderrLength = result.stderrLength
-            durationMs = result.durationMs
-            #endif
+                account: preferredAccount,
+                environment: environment)
 
-            let sanitized = self.sanitizeSecurityCLIOutput(output)
+            let sanitized = self.sanitizeSecurityCLIOutput(result.stdout)
             guard !sanitized.isEmpty else { return nil }
-            let parsedCredentials: ClaudeOAuthCredentials
-            do {
-                parsedCredentials = try ClaudeOAuthCredentials.parse(data: sanitized)
-            } catch {
-                self.log.warning(
-                    "Claude keychain security CLI output invalid; falling back",
-                    metadata: [
-                        "reader": "securityCLI",
-                        "callerInteraction": interactionMetadata,
-                        "status": "\(status)",
-                        "duration_ms": String(format: "%.2f", durationMs),
-                        "stderr_length": "\(stderrLength)",
-                        "payload_bytes": "\(sanitized.count)",
-                        "parse_error_type": String(describing: type(of: error)),
-                    ])
-                return nil
-            }
-
-            var metadata: [String: String] = [
+            let metadata = [
                 "reader": "securityCLI",
                 "callerInteraction": interactionMetadata,
-                "status": "\(status)",
-                "duration_ms": String(format: "%.2f", durationMs),
-                "stderr_length": "\(stderrLength)",
+                "status": "\(result.status)",
+                "duration_ms": String(format: "%.2f", result.durationMs),
+                "stderr_length": "\(result.stderrLength)",
                 "payload_bytes": "\(sanitized.count)",
-                "accountPinned": preferredAccount == nil ? "0" : "1",
             ]
-            for (key, value) in parsedCredentials.diagnosticsMetadata(now: Date()) {
-                metadata[key] = value
+            if ClaudeOAuthCredentials.isMcpOAuthOnlyPayload(data: sanitized) {
+                self.log.warning(
+                    "Claude keychain security CLI output is MCP OAuth only; falling back",
+                    metadata: metadata)
+            } else {
+                self.log.debug("Claude keychain security CLI raw read succeeded", metadata: metadata)
             }
-            self.log.debug(
-                "Claude keychain security CLI read succeeded",
-                metadata: metadata)
             return sanitized
         } catch let error as SecurityCLIReadError {
             var metadata: [String: String] = [
@@ -136,6 +134,8 @@ extension ClaudeOAuthCredentialsStore {
             switch error {
             case .binaryUnavailable:
                 metadata["reason"] = "binaryUnavailable"
+            case .isolatedKeychainUnavailable:
+                metadata["reason"] = "isolatedKeychainUnavailable"
             case .launchFailed:
                 metadata["reason"] = "launchFailed"
             case .timedOut:
@@ -169,21 +169,32 @@ extension ClaudeOAuthCredentialsStore {
 
     private static func runClaudeSecurityCLIRead(
         timeout: TimeInterval,
-        account: String?) throws -> SecurityCLIReadCommandResult
+        account: String?,
+        environment: [String: String]) throws -> SecurityCLIReadCommandResult
     {
+        #if DEBUG
+        if let override = self.taskSecurityCLIReadOverride {
+            let output: Data?
+            switch override {
+            case let .data(data):
+                output = data
+            case .timedOut:
+                throw SecurityCLIReadError.timedOut
+            case .nonZeroExit:
+                throw SecurityCLIReadError.nonZeroExit(status: 1, stderrLength: 0)
+            case let .dynamic(read):
+                output = read(SecurityCLIReadRequest(account: account))
+            }
+            return SecurityCLIReadCommandResult(
+                status: 0, stdout: output ?? Data(), stderrLength: 0, durationMs: 0)
+        }
+        #endif
         guard FileManager.default.isExecutableFile(atPath: self.securityBinaryPath) else {
             throw SecurityCLIReadError.binaryUnavailable
         }
-
-        var arguments = [
-            "find-generic-password",
-            "-s",
-            self.claudeKeychainService,
-        ]
-        if let account, !account.isEmpty {
-            arguments.append(contentsOf: ["-a", account])
+        guard let arguments = self.securityCLIReadArguments(account: account, environment: environment) else {
+            throw SecurityCLIReadError.isolatedKeychainUnavailable
         }
-        arguments.append("-w")
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: self.securityBinaryPath)
@@ -233,6 +244,38 @@ extension ClaudeOAuthCredentialsStore {
             durationMs: durationMs)
     }
 
+    static func securityCLIReadArguments(
+        account: String?,
+        environment: [String: String]) -> [String]?
+    {
+        let isolatedKeychainPath = self.isolatedSecurityCLIKeychainPath(environment: environment)
+        if KeychainTestSafety.shouldBlockRealKeychainAccess(environment: environment),
+           isolatedKeychainPath == nil
+        {
+            return nil
+        }
+
+        var arguments = [
+            "find-generic-password",
+            "-s",
+            self.claudeKeychainService,
+        ]
+        if let account, !account.isEmpty {
+            arguments.append(contentsOf: ["-a", account])
+        }
+        arguments.append("-w")
+
+        let rawIsolatedPath = environment[self.isolatedSecurityCLIKeychainEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawIsolatedPath != nil || KeychainAccessGate.isDisabledByEnvironment(environment) {
+            guard let isolatedKeychainPath else {
+                return nil
+            }
+            arguments.append(isolatedKeychainPath)
+        }
+        return arguments
+    }
+
     private static func terminate(process: Process, processGroup: pid_t?) {
         guard process.isRunning else { return }
         process.terminate()
@@ -258,5 +301,79 @@ extension ClaudeOAuthCredentialsStore {
     {
         nil
     }
+
+    static func readRawClaudeKeychainPayloadViaSecurityCLIIfEnabled(
+        interaction _: ProviderInteraction,
+        readStrategy _: ClaudeOAuthKeychainReadStrategy = ClaudeOAuthKeychainReadStrategyPreference.current(),
+        environment _: [String: String] = ProcessInfo.processInfo.environment)
+        -> Data?
+    {
+        nil
+    }
     #endif
+
+    private static func isolatedSecurityCLIKeychainPath(environment: [String: String]) -> String? {
+        guard KeychainAccessGate.isDisabledByEnvironment(environment) else { return nil }
+        guard let rawPath = environment[self.isolatedSecurityCLIKeychainEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !rawPath.isEmpty,
+            (rawPath as NSString).isAbsolutePath
+        else {
+            return nil
+        }
+        return URL(fileURLWithPath: rawPath).standardizedFileURL.path
+    }
+
+    static func isMcpOAuthOnlyClaudeKeychainPayloadPresent(
+        interaction: ProviderInteraction,
+        readStrategy: ClaudeOAuthKeychainReadStrategy = ClaudeOAuthKeychainReadStrategyPreference.current(),
+        keychainAccessDisabled: Bool = KeychainAccessGate.isDisabled,
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool
+    {
+        self.$claudeKeychainService.withValue(self.keychainServiceName(environment: environment)) {
+            guard !keychainAccessDisabled || self.isolatedSecurityCLIKeychainPath(environment: environment) != nil
+            else {
+                return false
+            }
+            let promptMode = ClaudeOAuthKeychainPromptPreference.effectiveMode(readStrategy: readStrategy)
+            guard promptMode != .never else {
+                return false
+            }
+            // A Security.framework query configured as "no UI" can still display a legacy Keychain ACL dialog.
+            // Respect the user-action-only policy before background discovery touches Claude Code credentials.
+            guard readStrategy != .securityFramework
+                || promptMode != .onlyOnUserAction
+                || interaction == .userInitiated
+            else {
+                return false
+            }
+            let payload: Data? = switch readStrategy {
+            case .securityFramework:
+                self.readRawClaudeKeychainPayloadViaSecurityFrameworkWithoutPrompt()
+            case .securityCLIExperimental:
+                self.readRawClaudeKeychainPayloadViaSecurityCLIIfEnabled(
+                    interaction: interaction,
+                    readStrategy: readStrategy,
+                    environment: environment)
+            }
+            guard let payload else { return false }
+            return ClaudeOAuthCredentials.isMcpOAuthOnlyPayload(data: payload)
+        }
+    }
+
+    static func shouldBlockSelectedProfileForMcpOnlyClaudeKeychain(
+        interaction: ProviderInteraction,
+        readStrategy: ClaudeOAuthKeychainReadStrategy = ClaudeOAuthKeychainReadStrategyPreference.current(),
+        keychainAccessDisabled: Bool = KeychainAccessGate.isDisabled,
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool
+    {
+        // The global Keychain item has no profile identity. It can diagnose a missing selected profile,
+        // but cannot veto an OAuth credentials file attributable to that profile.
+        guard !self.hasSelectedProfileOAuthCredentialsFile(environment: environment) else { return false }
+        return self.isMcpOAuthOnlyClaudeKeychainPayloadPresent(
+            interaction: interaction,
+            readStrategy: readStrategy,
+            keychainAccessDisabled: keychainAccessDisabled,
+            environment: environment)
+    }
 }

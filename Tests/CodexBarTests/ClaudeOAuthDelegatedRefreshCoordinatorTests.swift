@@ -2,6 +2,23 @@ import Foundation
 import Testing
 @testable import CodexBarCore
 
+private final class ClaudeDelegatedTouchCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() {
+        self.lock.lock()
+        self.value += 1
+        self.lock.unlock()
+    }
+
+    func count() -> Int {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self.value
+    }
+}
+
 @Suite(.serialized)
 struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
     private enum StubError: Error, LocalizedError {
@@ -15,63 +32,61 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
         }
     }
 
-    private func makeCredentialsData(accessToken: String, expiresAt: Date) -> Data {
-        let millis = Int(expiresAt.timeIntervalSince1970 * 1000)
-        let json = """
-        {
-          "claudeAiOauth": {
-            "accessToken": "\(accessToken)",
-            "expiresAt": \(millis),
-            "scopes": ["user:profile"]
-          }
-        }
-        """
-        return Data(json.utf8)
-    }
-
     private func withCoordinatorOverrides<T>(
         isolateState: Bool = true,
         cliAvailable: Bool? = nil,
+        promptMode: ClaudeOAuthKeychainPromptMode = .always,
+        keychainAccessDisabled: Bool = false,
         touchAuthPath: (@Sendable (TimeInterval, [String: String]) async throws -> Void)? = nil,
         keychainFingerprint: (@Sendable () -> ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint?)? = nil,
         operation: () async throws -> T) async rethrows -> T
     {
-        if isolateState {
-            return try await ClaudeOAuthDelegatedRefreshCoordinator.withIsolatedStateForTesting {
+        try await KeychainAccessGate.withTaskOverrideForTesting(keychainAccessDisabled) {
+            try await ClaudeOAuthKeychainPromptPreference.withTaskOverrideForTesting(promptMode) {
+                if isolateState {
+                    return try await ClaudeOAuthDelegatedRefreshCoordinator.withIsolatedStateForTesting {
+                        ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
+                        defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
+                        return try await ClaudeOAuthDelegatedRefreshCoordinator
+                            .withKeychainFingerprintOverrideForTesting(
+                                keychainFingerprint)
+                            {
+                                try await ClaudeOAuthDelegatedRefreshCoordinator.withCLIAvailableOverrideForTesting(
+                                    cliAvailable)
+                                {
+                                    try await ClaudeOAuthDelegatedRefreshCoordinator
+                                        .withTouchAuthPathOverrideForTesting(
+                                            touchAuthPath)
+                                        {
+                                            try await ProviderInteractionContext.$current.withValue(.userInitiated) {
+                                                try await operation()
+                                            }
+                                        }
+                                }
+                            }
+                    }
+                }
                 ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
                 defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
                 return try await ClaudeOAuthDelegatedRefreshCoordinator.withKeychainFingerprintOverrideForTesting(
                     keychainFingerprint)
                 {
-                    try await ClaudeOAuthDelegatedRefreshCoordinator.withCLIAvailableOverrideForTesting(
-                        cliAvailable)
-                    {
+                    try await ClaudeOAuthDelegatedRefreshCoordinator.withCLIAvailableOverrideForTesting(cliAvailable) {
                         try await ClaudeOAuthDelegatedRefreshCoordinator.withTouchAuthPathOverrideForTesting(
                             touchAuthPath)
                         {
-                            try await operation()
+                            try await ProviderInteractionContext.$current.withValue(.userInitiated) {
+                                try await operation()
+                            }
                         }
                     }
-                }
-            }
-        }
-        ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
-        defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
-        return try await ClaudeOAuthDelegatedRefreshCoordinator.withKeychainFingerprintOverrideForTesting(
-            keychainFingerprint)
-        {
-            try await ClaudeOAuthDelegatedRefreshCoordinator.withCLIAvailableOverrideForTesting(cliAvailable) {
-                try await ClaudeOAuthDelegatedRefreshCoordinator.withTouchAuthPathOverrideForTesting(
-                    touchAuthPath)
-                {
-                    try await operation()
                 }
             }
         }
     }
 
     @Test
-    func `cooldown prevents repeated attempts`() async {
+    func `manual refresh bypasses delegated attempt cooldown`() async {
         ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
         defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
 
@@ -93,7 +108,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                 cliAvailable: true,
                 touchAuthPath: { _, _ in
                     box.fingerprint = ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint(
-                        modifiedAt: 2,
+                        modifiedAt: (box.fingerprint?.modifiedAt ?? 0) + 1,
                         createdAt: 2,
                         persistentRefHash: "ref2")
                 },
@@ -107,7 +122,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
         }
 
         #expect(first == .attemptedSucceeded)
-        #expect(second == .skippedByCooldown)
+        #expect(second == .attemptedSucceeded)
     }
 
     @Test
@@ -122,6 +137,82 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
         })
 
         #expect(outcome == .cliUnavailable)
+    }
+
+    @Test(arguments: [
+        (ClaudeOAuthKeychainPromptMode.onlyOnUserAction, false),
+        (ClaudeOAuthKeychainPromptMode.never, false),
+        (ClaudeOAuthKeychainPromptMode.always, true),
+        (ClaudeOAuthKeychainPromptMode.always, false),
+    ])
+    func `background refresh never launches delegated Claude CLI`(
+        promptMode: ClaudeOAuthKeychainPromptMode,
+        keychainAccessDisabled: Bool) async
+    {
+        let touches = ClaudeDelegatedTouchCounter()
+        let outcome = await self.withCoordinatorOverrides(
+            cliAvailable: true,
+            promptMode: promptMode,
+            keychainAccessDisabled: keychainAccessDisabled,
+            touchAuthPath: { _, _ in touches.increment() },
+            operation: {
+                await ProviderInteractionContext.$current.withValue(.background) {
+                    await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                        now: Date(timeIntervalSince1970: 20001),
+                        timeout: 0.1)
+                }
+            })
+
+        #expect(outcome == .skippedByPromptPolicy)
+        #expect(touches.count() == 0)
+    }
+
+    @Test
+    func `opaque delegated CLI honors stored prompt mode when read strategy effective mode differs`() async {
+        let touches = ClaudeDelegatedTouchCounter()
+        let backgroundOutcome = await ClaudeOAuthKeychainReadStrategyPreference.withTaskOverrideForTesting(
+            .securityCLIExperimental)
+        {
+            #expect(ClaudeOAuthKeychainPromptPreference.effectiveMode() == .always)
+            return await self.withCoordinatorOverrides(
+                cliAvailable: true,
+                promptMode: .onlyOnUserAction,
+                touchAuthPath: { _, _ in touches.increment() },
+                operation: {
+                    await ProviderInteractionContext.$current.withValue(.background) {
+                        await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                            now: Date(timeIntervalSince1970: 20002),
+                            timeout: 0.1)
+                    }
+                })
+        }
+
+        #expect(backgroundOutcome == .skippedByPromptPolicy)
+        #expect(touches.count() == 0)
+
+        let userOutcome = await ClaudeOAuthKeychainReadStrategyPreference.withTaskOverrideForTesting(
+            .securityCLIExperimental)
+        {
+            await self.withCoordinatorOverrides(
+                cliAvailable: true,
+                promptMode: .onlyOnUserAction,
+                touchAuthPath: { _, _ in touches.increment() },
+                operation: {
+                    await ClaudeOAuthCredentialsStore.withSecurityCLIReadOverrideForTesting(.data(Data("stub".utf8))) {
+                        await ProviderInteractionContext.$current.withValue(.userInitiated) {
+                            await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                                now: Date(timeIntervalSince1970: 20003),
+                                timeout: 0.1)
+                        }
+                    }
+                })
+        }
+
+        guard case .attemptedFailed = userOutcome else {
+            Issue.record("Expected explicit user refresh to launch the delegated CLI")
+            return
+        }
+        #expect(touches.count() == 1)
     }
 
     @Test
@@ -335,6 +426,30 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
     }
 
     @Test
+    func `skipped background refresh leaves the next manual refresh available`() async {
+        let touches = LockIsolated(0)
+        let fingerprint = LockIsolated(ClaudeOAuthCredentialsStore.ClaudeKeychainFingerprint(
+            modifiedAt: 1, createdAt: 1, persistentRefHash: "before"))
+        let outcomes = await self.withCoordinatorOverrides(
+            cliAvailable: true,
+            touchAuthPath: { _, _ in
+                touches.setValue(touches.value + 1)
+                fingerprint.setValue(.init(modifiedAt: 2, createdAt: 1, persistentRefHash: "after"))
+            },
+            keychainFingerprint: { fingerprint.value },
+            operation: {
+                let background = await ProviderInteractionContext.$current.withValue(.background) {
+                    await ClaudeOAuthDelegatedRefreshCoordinator.attempt(timeout: 0.1)
+                }
+                let manual = await ClaudeOAuthDelegatedRefreshCoordinator.attempt(timeout: 0.1)
+                return (background, manual)
+            })
+        #expect(outcomes.0 == .skippedByPromptPolicy)
+        #expect(outcomes.1 == .attemptedSucceeded)
+        #expect(touches.value == 1)
+    }
+
+    @Test
     func `experimental strategy does not use security framework fingerprint observation`() async {
         ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
         defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
@@ -352,7 +467,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     }
                 }
                 let fingerprintCounter = CounterBox()
-                let securityData = self.makeCredentialsData(
+                let securityData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-a",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let outcome = await self.withCoordinatorOverrides(
@@ -419,10 +534,10 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     }
                 }
                 let fingerprintCounter = CounterBox()
-                let beforeData = self.makeCredentialsData(
+                let beforeData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-before",
                     expiresAt: Date(timeIntervalSinceNow: -60))
-                let afterData = self.makeCredentialsData(
+                let afterData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-after",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let dataBox = DataBox(data: beforeData)
@@ -440,12 +555,15 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     },
                     operation: {
                         await ClaudeOAuthCredentialsStore.withSecurityCLIReadOverrideForTesting(
-                            .dynamic { _ in dataBox.load() })
-                        {
-                            await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
-                                now: Date(timeIntervalSince1970: 61000),
-                                timeout: 0.1)
-                        }
+                            .dynamic { _ in
+                                #expect(
+                                    ClaudeOAuthKeychainPromptPreference.currentTaskOverrideForTesting == .always)
+                                return dataBox.load()
+                            }) {
+                                await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                                    now: Date(timeIntervalSince1970: 61000),
+                                    timeout: 0.1)
+                            }
                     })
 
                 #expect(outcome == .attemptedSucceeded)
@@ -491,7 +609,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                     }
                 }
                 let fingerprintCounter = CounterBox()
-                let afterData = self.makeCredentialsData(
+                let afterData = ClaudeCredentialTestFixture.data(
                     accessToken: "security-token-after-baseline-miss",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 let dataBox = DataBox(data: nil)
@@ -544,7 +662,7 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
             }
 
             let securityReadCounter = CounterBox()
-            let securityData = self.makeCredentialsData(
+            let securityData = ClaudeCredentialTestFixture.data(
                 accessToken: "security-should-not-be-read",
                 expiresAt: Date(timeIntervalSinceNow: 3600))
             let outcome = await self.withCoordinatorOverrides(
@@ -556,18 +674,83 @@ struct ClaudeOAuthDelegatedRefreshCoordinatorTests {
                         return securityData
                     }) {
                         await KeychainAccessGate.withTaskOverrideForTesting(true) {
-                            await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
-                                now: Date(timeIntervalSince1970: 62000),
-                                timeout: 0.1)
+                            await ProviderInteractionContext.$current.withValue(.background) {
+                                await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                                    now: Date(timeIntervalSince1970: 62000),
+                                    timeout: 0.1)
+                            }
                         }
                     }
                 })
 
-            guard case .attemptedFailed = outcome else {
-                Issue.record("Expected .attemptedFailed outcome")
-                return
-            }
+            #expect(outcome == .skippedByPromptPolicy)
             #expect(securityReadCounter.count < 1)
+        }
+    }
+
+    @Test
+    func `experimental strategy blocks background mcp O auth but lets user action retry`() async {
+        ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting()
+        defer { ClaudeOAuthDelegatedRefreshCoordinator.resetForTesting() }
+        await KeychainAccessGate.withTaskOverrideForTesting(false) {
+            await ClaudeOAuthKeychainReadStrategyPreference.withTaskOverrideForTesting(
+                .securityCLIExperimental)
+            {
+                final class StateBox: @unchecked Sendable {
+                    private let lock = NSLock()
+                    private var touchCount = 0
+
+                    func touch() {
+                        self.lock.lock()
+                        self.touchCount += 1
+                        self.lock.unlock()
+                    }
+
+                    func count() -> Int {
+                        self.lock.lock()
+                        defer { self.lock.unlock() }
+                        return self.touchCount
+                    }
+                }
+
+                let state = StateBox()
+                let mcpOAuthOnly = Data("""
+                {
+                  "mcpOAuth": {
+                    "plugin:slack:slack": { "accessToken": "" }
+                  }
+                }
+                """.utf8)
+                let refreshedCredentials = ClaudeCredentialTestFixture.data(
+                    accessToken: "refreshed-after-user-action",
+                    expiresAt: Date(timeIntervalSinceNow: 3600))
+                let outcomes = await self.withCoordinatorOverrides(
+                    cliAvailable: true,
+                    touchAuthPath: { _, _ in state.touch() },
+                    operation: {
+                        await ClaudeOAuthCredentialsStore.withSecurityCLIReadOverrideForTesting(.dynamic { _ in
+                            state.count() > 0 ? refreshedCredentials : mcpOAuthOnly
+                        }) {
+                            let background = await ProviderInteractionContext.$current.withValue(.background) {
+                                await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                                    now: Date(timeIntervalSince1970: 63000),
+                                    timeout: 0.1)
+                            }
+                            let backgroundTouchCount = state.count()
+                            let userInitiated = await ProviderInteractionContext.$current.withValue(.userInitiated) {
+                                await ClaudeOAuthDelegatedRefreshCoordinator.attempt(
+                                    now: Date(timeIntervalSince1970: 63001),
+                                    timeout: 0.1)
+                            }
+                            return (background, backgroundTouchCount, userInitiated)
+                        }
+                    })
+
+                #expect(outcomes.0 == .skippedByPromptPolicy)
+                #expect(outcomes.1 == 0)
+                #expect(outcomes.2 == .attemptedSucceeded)
+                #expect(state.count() == 1)
+            }
         }
     }
 }

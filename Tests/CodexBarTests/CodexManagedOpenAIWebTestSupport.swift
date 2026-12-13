@@ -7,7 +7,7 @@ extension CodexManagedOpenAIWebTests {
     @Test
     func `same account dashboard refresh requests coalesce while one is in flight`() async throws {
         let settings = self.makeSettingsStore(suite: "CodexManagedOpenAIWebTests-refresh-coalesce")
-        let managedHome = FileManager.default.temporaryDirectory
+        let managedHome = CodexCredentialFixtures.root
             .appendingPathComponent("codex-openai-web-coalesce-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: managedHome) }
         try Self.writeCodexAuthFile(
@@ -15,12 +15,10 @@ extension CodexManagedOpenAIWebTests {
             email: "managed@example.com",
             plan: "pro",
             accountId: "acct-managed")
-        let managedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let managedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             providerAccountID: "acct-managed",
             managedHomePath: managedHome.path,
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
         settings._test_activeManagedCodexAccount = managedAccount
@@ -90,15 +88,28 @@ extension CodexManagedOpenAIWebTests {
     }
 
     func makeSettingsStore(suite: String) -> SettingsStore {
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.removePersistentDomain(forName: suite)
-        defaults.set(true, forKey: "providerDetectionCompleted")
-        let configStore = testConfigStore(suiteName: suite)
+        precondition(SettingsStore.isRunningTests)
+        let root = CodexCredentialFixtures.root.appendingPathComponent(suite, isDirectory: true)
         let settings = SettingsStore(
-            userDefaults: defaults,
-            configStore: configStore,
+            userDefaults: InMemoryUserDefaults(),
+            configStore: CodexBarConfigStore(fileURL: root.appendingPathComponent("config.json")),
             zaiTokenStore: NoopZaiTokenStore(),
-            syntheticTokenStore: NoopSyntheticTokenStore())
+            syntheticTokenStore: NoopSyntheticTokenStore(),
+            codexCookieStore: InMemoryCookieHeaderStore(),
+            claudeCookieStore: InMemoryCookieHeaderStore(),
+            cursorCookieStore: InMemoryCookieHeaderStore(),
+            opencodeCookieStore: InMemoryCookieHeaderStore(),
+            factoryCookieStore: InMemoryCookieHeaderStore(),
+            minimaxCookieStore: InMemoryMiniMaxCookieStore(),
+            minimaxAPITokenStore: InMemoryMiniMaxAPITokenStore(),
+            kimiTokenStore: InMemoryKimiTokenStore(),
+            augmentCookieStore: InMemoryCookieHeaderStore(),
+            ampCookieStore: InMemoryCookieHeaderStore(),
+            copilotTokenStore: InMemoryCopilotTokenStore(),
+            tokenAccountStore: InMemoryTokenAccountStore(fileURL: root.appendingPathComponent("accounts.json")),
+            keychainAccessPolicy: SettingsStoreKeychainAccessPolicy(
+                setDisabled: { _ in }, isExplicitlyDisabled: { false }),
+            performInitialProviderDetection: false)
         settings._test_activeManagedCodexAccount = nil
         settings._test_activeManagedCodexRemoteHomePath = nil
         settings._test_unreadableManagedCodexAccountStore = false
@@ -134,27 +145,7 @@ extension CodexManagedOpenAIWebTests {
     }
 
     static func fakeJWT(email: String, plan: String, accountId: String? = nil) -> String {
-        let header = (try? JSONSerialization.data(withJSONObject: ["alg": "none"])) ?? Data()
-        var authClaims: [String: Any] = [
-            "chatgpt_plan_type": plan,
-        ]
-        if let accountId {
-            authClaims["chatgpt_account_id"] = accountId
-        }
-        let payload = (try? JSONSerialization.data(withJSONObject: [
-            "email": email,
-            "chatgpt_plan_type": plan,
-            "https://api.openai.com/auth": authClaims,
-        ])) ?? Data()
-
-        func base64URL(_ data: Data) -> String {
-            data.base64EncodedString()
-                .replacingOccurrences(of: "=", with: "")
-                .replacingOccurrences(of: "+", with: "-")
-                .replacingOccurrences(of: "/", with: "_")
-        }
-
-        return "\(base64URL(header)).\(base64URL(payload))."
+        CodexAccountScopedRefreshTests.fakeJWT(email: email, plan: plan, accountId: accountId)
     }
 }
 
@@ -173,7 +164,9 @@ actor CoalescingManagedOpenAIDashboardLoader {
     }
 
     func waitUntilStarted(count: Int = 1) async {
-        if self.started >= count { return }
+        if self.started >= count {
+            return
+        }
         await withCheckedContinuation { continuation in
             self.startWaiters.append((count: count, continuation: continuation))
         }

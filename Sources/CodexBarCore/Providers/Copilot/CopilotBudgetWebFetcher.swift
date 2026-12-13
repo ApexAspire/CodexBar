@@ -329,6 +329,11 @@ public struct CopilotBudgetWebFetcher: Sendable {
     private let expectedGitHubAccountIdentifier: String?
     private let browserDetection: BrowserDetection
     private let transport: any ProviderHTTPTransport
+    #if os(macOS)
+    var sessionLoader: @Sendable (BrowserDetection) throws -> AnySequence<CopilotGitHubCookieImporter.SessionInfo> = {
+        try CopilotGitHubCookieImporter.sessionCandidates(browserDetection: $0)
+    }
+    #endif
     private let now: @Sendable () -> Date
 
     public init(
@@ -368,7 +373,7 @@ public struct CopilotBudgetWebFetcher: Sendable {
         }
 
         #if os(macOS)
-        for session in CopilotGitHubCookieImporter.importSessions(browserDetection: self.browserDetection) {
+        for session in try self.sessionLoader(self.browserDetection) {
             do {
                 let windows = try await self.fetchBudgetWindows(cookieHeader: session.cookieHeader)
                 CookieHeaderCache.store(
@@ -515,14 +520,9 @@ public struct CopilotBudgetWebFetcher: Sendable {
             #"data-fetch-nonce="([^"]+)""#,
         ]
         for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
-                continue
+            if let nonce = TextParsing.firstCapture(pattern: pattern, text: html, options: [.caseInsensitive]) {
+                return nonce
             }
-            let range = NSRange(html.startIndex..<html.endIndex, in: html)
-            guard let match = regex.firstMatch(in: html, range: range),
-                  let nonceRange = Range(match.range(at: 1), in: html)
-            else { continue }
-            return String(html[nonceRange])
         }
         return nil
     }
@@ -645,7 +645,7 @@ public struct CopilotBudgetWebFetcher: Sendable {
 
     static func normalizedBillingIdentifier(_ value: String?) -> String? {
         guard let value else { return nil }
-        let slug = self.slug(value)
+        let slug = TextParsing.slug(value)
         guard !slug.isEmpty else { return nil }
         let underscored = slug.replacingOccurrences(of: "-", with: "_")
         if underscored == self.copilotProductID {
@@ -708,7 +708,7 @@ public struct CopilotBudgetWebFetcher: Sendable {
         usedIDs: inout Set<String>) -> String
     {
         let source = budget.id ?? budget.budgetProductSkus.joined(separator: "-")
-        let slug = self.slug(source.isEmpty ? self.windowTitle(for: budget, selectors: selectors) : source)
+        let slug = TextParsing.slug(source.isEmpty ? self.windowTitle(for: budget, selectors: selectors) : source)
         let base = slug.isEmpty ? "copilot-budget" : "copilot-budget-\(slug)"
         var candidate = base
         var suffix = 2
@@ -734,28 +734,13 @@ public struct CopilotBudgetWebFetcher: Sendable {
         }
         return calendar.date(byAdding: .month, value: 1, to: monthStart)
     }
-
-    private static func slug(_ value: String) -> String {
-        var result = ""
-        var lastWasDash = false
-        for scalar in value.lowercased().unicodeScalars {
-            if CharacterSet.alphanumerics.contains(scalar) {
-                result.unicodeScalars.append(scalar)
-                lastWasDash = false
-            } else if !lastWasDash {
-                result.append("-")
-                lastWasDash = true
-            }
-        }
-        return result.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-    }
 }
 
 #if os(macOS)
-private enum CopilotGitHubCookieImporter {
+enum CopilotGitHubCookieImporter {
     private static let cookieClient = BrowserCookieClient()
     private static let cookieImportOrder: BrowserCookieImportOrder =
-        ProviderDefaults.metadata[.copilot]?.browserCookieOrder ?? [.chrome]
+        ProviderDefaults.metadata[.copilot]?.browserCookieOrder ?? Browser.defaultImportOrder
     private static let sessionCookieNames: Set<String> = [
         "user_session",
         "__Host-user_session_same_site",
@@ -764,7 +749,7 @@ private enum CopilotGitHubCookieImporter {
         "dotcom_user",
     ]
 
-    struct SessionInfo {
+    struct SessionInfo: Sendable {
         let cookies: [HTTPCookie]
         let sourceLabel: String
 
@@ -773,29 +758,28 @@ private enum CopilotGitHubCookieImporter {
         }
     }
 
-    static func importSessions(browserDetection: BrowserDetection) -> [SessionInfo] {
-        let installedBrowsers = self.cookieImportOrder.cookieImportCandidates(using: browserDetection)
-        return installedBrowsers.flatMap { browser -> [SessionInfo] in
-            do {
-                return try self.importSessions(from: browser)
-            } catch {
-                BrowserCookieAccessGate.recordIfNeeded(error)
-                return []
-            }
-        }
-    }
-
-    private static func importSessions(from browser: Browser) throws -> [SessionInfo] {
-        let query = BrowserCookieQuery(domains: ["github.com", "www.github.com"])
-        let sources = try self.cookieClient.codexBarRecords(matching: query, in: browser)
-        return sources.compactMap { source -> SessionInfo? in
-            guard !source.records.isEmpty else { return nil }
-            let cookies = BrowserCookieClient.makeHTTPCookies(source.records, origin: query.origin)
-            guard cookies.contains(where: { self.sessionCookieNames.contains($0.name) }) else {
-                return nil
-            }
-            return SessionInfo(cookies: cookies, sourceLabel: source.label)
-        }
+    static func sessionCandidates(
+        browserDetection: BrowserDetection,
+        loadRecords: @escaping (Browser, BrowserCookieQuery, ((String) -> Void)?) throws
+            -> [BrowserCookieStoreRecords] = { try cookieClient.codexBarRecords(matching: $1, in: $0, logger: $2) })
+        throws -> AnySequence<SessionInfo>
+    {
+        try BrowserCookieImportSupport.collectSessions(
+            from: self.cookieImportOrder.lazyCookieImportCandidates(using: browserDetection),
+            missingError: nil,
+            logger: { _ in },
+            load: { browser in
+                let query = BrowserCookieQuery(domains: ["github.com", "www.github.com"])
+                let sources = try loadRecords(browser, query, nil)
+                return sources.compactMap { source -> SessionInfo? in
+                    guard !source.records.isEmpty else { return nil }
+                    let cookies = BrowserCookieClient.makeHTTPCookies(source.records, origin: query.origin)
+                    guard cookies.contains(where: { self.sessionCookieNames.contains($0.name) }) else {
+                        return nil
+                    }
+                    return SessionInfo(cookies: cookies, sourceLabel: source.label)
+                }
+            })
     }
 }
 #endif

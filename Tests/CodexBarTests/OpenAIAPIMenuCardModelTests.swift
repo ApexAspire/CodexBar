@@ -6,14 +6,15 @@ import Testing
 struct OpenAIAPIMenuCardModelTests {
     @Test
     func `admin usage model shows summaries and spend without fake quota bars`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_179_200)
+        let now = try #require(ISO8601DateFormatter().date(from: "2023-11-14T01:00:00Z"))
+        let bucketDay = try #require(ISO8601DateFormatter().date(from: "2023-11-14T00:00:00Z"))
         let metadata = try #require(ProviderDefaults.metadata[.openai])
         let apiUsage = OpenAIAPIUsageSnapshot(
             daily: [
                 OpenAIAPIUsageSnapshot.DailyBucket(
                     day: "2023-11-14",
-                    startTime: now,
-                    endTime: now.addingTimeInterval(86400),
+                    startTime: bucketDay,
+                    endTime: bucketDay.addingTimeInterval(86400),
                     costUSD: 12.5,
                     requests: 40,
                     inputTokens: 1000,
@@ -41,7 +42,6 @@ struct OpenAIAPIMenuCardModelTests {
             snapshot: apiUsage.toUsageSnapshot(),
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: nil,
             tokenError: nil,
@@ -51,8 +51,10 @@ struct OpenAIAPIMenuCardModelTests {
             usageBarsShowUsed: false,
             resetTimeDisplayStyle: .countdown,
             tokenCostUsageEnabled: false,
+            costSummaryInlineEnabled: true,
             showOptionalCreditsAndExtraUsage: true,
             hidePersonalInfo: false,
+            costUsageBucketCalendar: CostUsageBucketTimeZone.calendar(identifier: "America/Los_Angeles"),
             now: now))
 
         #expect(model.metrics.isEmpty)
@@ -60,8 +62,12 @@ struct OpenAIAPIMenuCardModelTests {
         #expect(model.inlineUsageDashboard?.kpis.first?.value == "$12.50")
         #expect(model.inlineUsageDashboard?.kpis.last?.title == "Requests")
         #expect(model.inlineUsageDashboard?.kpis.last?.value == "40")
-        #expect(model.inlineUsageDashboard?.points.count == 1)
-        #expect(model.inlineUsageDashboard?.detailLines.contains("30d requests: 40 requests") == true)
+        #expect(model.inlineUsageDashboard?.points.count == 30)
+        #expect(model.inlineUsageDashboard?.points.last?.id == "2023-11-14")
+        #expect(model.inlineUsageDashboard?.points.last?.value == 12.5)
+        // Requests already appear as a KPI; the dashboard must not repeat them or add a source footer.
+        #expect(model.inlineUsageDashboard?.detailLines.contains { $0.contains("requests") } == false)
+        #expect(model.inlineUsageDashboard?.detailLines.contains { $0.contains("Reported by") } == false)
         #expect(model.providerCost == nil)
         #expect(model.usageNotes.contains { $0.contains("Today: $12.50") })
         #expect(model.usageNotes.contains("Top model: gpt-5.2"))
@@ -99,7 +105,6 @@ struct OpenAIAPIMenuCardModelTests {
                 updatedAt: now),
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: staleTokenSnapshot,
             tokenError: nil,
@@ -119,14 +124,15 @@ struct OpenAIAPIMenuCardModelTests {
 
     @Test
     func `admin usage model can show cost card summary`() throws {
-        let now = Date(timeIntervalSince1970: 1_700_179_200)
+        let now = try Self.localNoon(year: 2023, month: 11, day: 17)
+        let bucketDay = try Self.localNoon(year: 2023, month: 11, day: 14)
         let metadata = try #require(ProviderDefaults.metadata[.openai])
         let apiUsage = OpenAIAPIUsageSnapshot(
             daily: [
                 OpenAIAPIUsageSnapshot.DailyBucket(
                     day: "2023-11-14",
-                    startTime: now,
-                    endTime: now.addingTimeInterval(86400),
+                    startTime: bucketDay,
+                    endTime: bucketDay.addingTimeInterval(86400),
                     costUSD: 12.5,
                     requests: 40,
                     inputTokens: 1000,
@@ -144,7 +150,6 @@ struct OpenAIAPIMenuCardModelTests {
             snapshot: apiUsage.toUsageSnapshot(),
             credits: nil,
             creditsError: nil,
-            dashboard: nil,
             dashboardError: nil,
             tokenSnapshot: apiUsage.toCostUsageTokenSnapshot(),
             tokenError: nil,
@@ -159,8 +164,12 @@ struct OpenAIAPIMenuCardModelTests {
             now: now))
 
         #expect(ProviderDescriptorRegistry.descriptor(for: .openai).tokenCost.supportsTokenCost)
-        #expect(model.tokenUsage?.sessionLine == "Today: $12.50 · 1.5K tokens")
+        #expect(model.tokenUsage?.sessionLine == "Today: $0.00 · 0 tokens")
         #expect(model.tokenUsage?.monthLine == "Last 30 days: $12.50 · 1.5K tokens")
-        #expect(model.tokenUsage?.hintLine == "Reported by OpenAI Admin API organization usage.")
+        #expect(model.tokenUsage?.hintLine == nil)
+    }
+
+    private static func localNoon(year: Int, month: Int, day: Int) throws -> Date {
+        try #require(Calendar.current.date(from: DateComponents(year: year, month: month, day: day, hour: 12)))
     }
 }

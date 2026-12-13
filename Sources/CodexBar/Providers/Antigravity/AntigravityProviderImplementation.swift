@@ -1,17 +1,14 @@
 import CodexBarCore
-import CodexBarMacroSupport
 import Foundation
-import SwiftUI
 
-@ProviderImplementationRegistration
 struct AntigravityProviderImplementation: ProviderImplementation {
     let id: UsageProvider = .antigravity
-    let supportsLoginFlow: Bool = true
 
     @MainActor
-    func observeSettings(_ settings: SettingsStore) {
-        _ = settings.antigravityUsageDataSource
-        _ = settings.tokenAccountsData(for: .antigravity)
+    func presentation(context _: ProviderPresentationContext) -> ProviderPresentation {
+        ProviderPresentation(showsVersionInSettings: false) { context in
+            context.store.sourceLabel(for: context.provider)
+        }
     }
 
     @MainActor
@@ -23,29 +20,44 @@ struct AntigravityProviderImplementation: ProviderImplementation {
     func sourceMode(context: ProviderSourceModeContext) -> ProviderSourceMode {
         switch context.settings.antigravityUsageDataSource {
         case .auto: .auto
-        case .oauth: .oauth
-        case .cli: .cli
+        case .statusline: .statusline
         }
     }
 
     @MainActor
+    func settingsToggles(context: ProviderSettingsContext) -> [ProviderSettingsToggleDescriptor] {
+        [
+            ProviderSettingsToggleDescriptor(
+                id: "antigravity-prioritize-exhausted-quotas",
+                title: "Prioritize exhausted quotas",
+                subtitle: "Optional. In Automatic mode, let exhausted five-hour or weekly lanes outrank " +
+                    "still-usable model families. Applies to the menu bar and Overview ranking.",
+                binding: context.binding(\.antigravityPrioritizeExhaustedQuotas),
+                statusText: nil,
+                actions: [],
+                isVisible: nil,
+                onChange: nil,
+                onAppDidBecomeActive: nil,
+                onAppearWhenEnabled: nil),
+        ]
+    }
+
+    @MainActor
     func settingsPickers(context: ProviderSettingsContext) -> [ProviderSettingsPickerDescriptor] {
-        let usageBinding = Binding(
-            get: { context.settings.antigravityUsageDataSource.rawValue },
-            set: { raw in
-                context.settings.antigravityUsageDataSource = AntigravityUsageDataSource(rawValue: raw) ?? .auto
-            })
-        let usageOptions = AntigravityUsageDataSource.allCases.map {
-            ProviderSettingsPickerOption(id: $0.rawValue, title: $0.displayName)
-        }
-        return [
+        [
             ProviderSettingsPickerDescriptor(
                 id: "antigravity-usage-source",
                 title: "Usage source",
-                subtitle: "Auto tries Antigravity app, agy CLI, then IDE; " +
-                    "OAuth follows for selected or signed-in accounts.",
-                binding: usageBinding,
-                options: usageOptions,
+                subtitle: context.settings.antigravityUsageDataSource == .statusline ?
+                    "Set agy’s statusLine command to codexbar antigravity-statusline. " +
+                    "The menu shows the last quota received from the CLI." :
+                    "Auto runs agy usage --json (v1.5.22 or later), then reads a configured statusLine snapshot, " +
+                    "then counts offline conversations. Live quota follows agy’s own login; " +
+                    "saved Google accounts are no longer used.",
+                binding: context.rawValueBinding(\.antigravityUsageDataSource, fallback: .auto),
+                options: AntigravityUsageDataSource.allCases.map {
+                    ProviderSettingsPickerOption(id: $0.rawValue, title: $0.displayName)
+                },
                 isVisible: nil,
                 onChange: nil,
                 trailingText: {
@@ -57,48 +69,12 @@ struct AntigravityProviderImplementation: ProviderImplementation {
     }
 
     @MainActor
-    func settingsActions(context: ProviderSettingsContext) -> [ProviderSettingsActionsDescriptor] {
-        let accountCount = context.settings.tokenAccounts(for: .antigravity).count
-        let loginTitle = accountCount > 0 ? "Add Google Account" : "Login with Google"
-        let subtitle = """
-        Stores each signed-in Google account for quick Antigravity switching. \
-        Uses Antigravity.app OAuth when available, \
-        or ANTIGRAVITY_OAUTH_CLIENT_ID and ANTIGRAVITY_OAUTH_CLIENT_SECRET as an override.
-        """
-        return [
-            ProviderSettingsActionsDescriptor(
-                id: "antigravity-oauth",
-                title: "Google OAuth",
-                subtitle: subtitle,
-                actions: [
-                    ProviderSettingsActionDescriptor(
-                        id: "antigravity-oauth-login",
-                        title: loginTitle,
-                        style: .bordered,
-                        isVisible: nil,
-                        perform: {
-                            await context.runLoginFlow()
-                        }),
-                ],
-                isVisible: nil),
-        ]
-    }
-
-    func detectVersion(context _: ProviderVersionContext) async -> String? {
-        await AntigravityStatusProbe.detectVersion()
-    }
-
-    @MainActor
-    func appendUsageMenuEntries(context _: ProviderMenuUsageContext, entries _: inout [ProviderMenuEntry]) {}
-
-    @MainActor
-    func loginMenuAction(context _: ProviderMenuLoginContext) -> (label: String, action: MenuDescriptor.MenuAction)? {
-        ("Add Account...", .switchAccount(.antigravity))
-    }
-
-    @MainActor
-    func runLoginFlow(context: ProviderLoginContext) async -> Bool {
-        await context.controller.runAntigravityLoginFlow()
-        return false
+    func settingsDirectoryLists(context: ProviderSettingsContext) -> [ProviderSettingsDirectoryListDescriptor] {
+        [ProviderSettingsDirectoryListDescriptor(
+            id: "antigravity-profile-homes",
+            title: "Additional Gemini profile homes",
+            subtitle: "Optional. Select each profile's .gemini folder to combine local token and cost history. " +
+                "The primary home is always included. Does not change sign-in or quotas.",
+            binding: context.binding(\.antigravityAdditionalProfileHomes))]
     }
 }

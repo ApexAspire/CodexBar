@@ -3,36 +3,15 @@ import Testing
 @testable import CodexBarCore
 
 struct KiloUsageFetcherTests {
-    private struct StubClaudeFetcher: ClaudeUsageFetching {
-        func loadLatestUsage(model _: String) async throws -> ClaudeUsageSnapshot {
-            throw ClaudeUsageError.parseFailed("stub")
-        }
-
-        func debugRawProbe(model _: String) async -> String {
-            "stub"
-        }
-
-        func detectVersion() -> String? {
-            nil
-        }
-    }
-
     private func makeContext(
         env: [String: String] = [:],
         sourceMode: ProviderSourceMode = .api) -> ProviderFetchContext
     {
         let browserDetection = BrowserDetection(cacheTTL: 0)
-        return ProviderFetchContext(
+        return ProviderFetchTestFixture.make(
             runtime: .cli,
             sourceMode: sourceMode,
-            includeCredits: false,
-            webTimeout: 1,
-            webDebugDumpHTML: false,
-            verbose: false,
             env: env,
-            settings: nil,
-            fetcher: UsageFetcher(environment: env),
-            claudeFetcher: StubClaudeFetcher(),
             browserDetection: browserDetection)
     }
 
@@ -526,8 +505,7 @@ struct KiloUsageFetcherTests {
         #expect {
             _ = try KiloUsageFetcher._parseSnapshotForTesting(Data(json.utf8))
         } throws: { error in
-            guard let kiloError = error as? KiloUsageError else { return false }
-            guard case .unauthorized = kiloError else { return false }
+            guard let kiloError = error as? KiloUsageError, case .unauthorized = kiloError else { return false }
             return true
         }
     }
@@ -552,8 +530,7 @@ struct KiloUsageFetcherTests {
         #expect {
             _ = try KiloUsageFetcher._parseSnapshotForTesting(Data(json.utf8))
         } throws: { error in
-            guard let kiloError = error as? KiloUsageError else { return false }
-            guard case .unauthorized = kiloError else { return false }
+            guard let kiloError = error as? KiloUsageError, case .unauthorized = kiloError else { return false }
             return true
         }
     }
@@ -563,8 +540,7 @@ struct KiloUsageFetcherTests {
         #expect {
             _ = try KiloUsageFetcher._parseSnapshotForTesting(Data("not-json".utf8))
         } throws: { error in
-            guard let kiloError = error as? KiloUsageError else { return false }
-            guard case .parseFailed = kiloError else { return false }
+            guard let kiloError = error as? KiloUsageError, case .parseFailed = kiloError else { return false }
             return true
         }
     }
@@ -575,15 +551,27 @@ struct KiloUsageFetcherTests {
         #expect(KiloUsageFetcher._statusErrorForTesting(403) == .unauthorized)
         #expect(KiloUsageFetcher._statusErrorForTesting(404) == .endpointNotFound)
 
-        guard let serviceError = KiloUsageFetcher._statusErrorForTesting(503) else {
-            Issue.record("Expected service unavailable mapping")
-            return
-        }
-        guard case let .serviceUnavailable(statusCode) = serviceError else {
+        guard let serviceError = KiloUsageFetcher._statusErrorForTesting(503),
+              case let .serviceUnavailable(statusCode) = serviceError
+        else {
             Issue.record("Expected service unavailable mapping")
             return
         }
         #expect(statusCode == 503)
+    }
+
+    @Test
+    func `authentication errors recommend the supported login command`() {
+        let path = "/tmp/kilo/auth.json"
+
+        #expect(KiloUsageError.cliSessionMissing(path).errorDescription ==
+            "Kilo CLI session not found at \(path). Run `kilo auth login` to create ~/.local/share/kilo/auth.json.")
+        #expect(KiloUsageError.cliSessionUnreadable(path).errorDescription ==
+            "Kilo CLI session file is unreadable at \(path). Fix permissions or run `kilo auth login` again.")
+        #expect(KiloUsageError.cliSessionInvalid(path).errorDescription ==
+            "Kilo CLI session file is invalid at \(path). Run `kilo auth login` to refresh auth.json.")
+        #expect(KiloUsageError.unauthorized.errorDescription ==
+            "Kilo authentication failed (401/403). Refresh KILO_API_KEY or run `kilo auth login`.")
     }
 
     @Test

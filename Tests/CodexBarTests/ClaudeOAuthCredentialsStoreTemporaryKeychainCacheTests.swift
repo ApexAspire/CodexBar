@@ -8,29 +8,23 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
         let value: String
     }
 
-    private func makeCredentialsData(accessToken: String, expiresAt: Date, refreshToken: String? = nil) -> Data {
-        let millis = Int(expiresAt.timeIntervalSince1970 * 1000)
-        let refreshField: String = {
-            guard let refreshToken else { return "" }
-            return ",\n            \"refreshToken\": \"\(refreshToken)\""
-        }()
-        let json = """
-        {
-          "claudeAiOauth": {
-            "accessToken": "\(accessToken)",
-            "expiresAt": \(millis),
-            "scopes": ["user:profile"]\(refreshField)
-          }
+    private func withDeterministicCacheService<T>(
+        _ service: String,
+        operation: () throws -> T) rethrows -> T
+    {
+        let pendingStore = ClaudeOAuthCredentialsStore.PendingCacheClearMemoryStore()
+        return try ClaudeOAuthKeychainPromptPreference.withTaskOverrideForTesting(.onlyOnUserAction) {
+            try ClaudeOAuthCredentialsStore.withPendingCacheClearStoreOverrideForTesting(pendingStore) {
+                try KeychainCacheStore.withServiceOverrideForTesting(service, operation: operation)
+            }
         }
-        """
-        return Data(json.utf8)
     }
 
     #if os(macOS)
     @Test
     func `credentials file invalidation preserves keychain cache when temporarily unavailable`() throws {
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
-        try KeychainCacheStore.withServiceOverrideForTesting(service) {
+        try self.withDeterministicCacheService(service) {
             KeychainCacheStore.setTestStoreForTesting(true)
             defer { KeychainCacheStore.setTestStoreForTesting(false) }
 
@@ -44,14 +38,14 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                     try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                     let fileURL = tempDir.appendingPathComponent("credentials.json")
                     try ClaudeOAuthCredentialsStore.withCredentialsURLOverrideForTesting(fileURL) {
-                        let firstFile = self.makeCredentialsData(
+                        let firstFile = ClaudeCredentialTestFixture.data(
                             accessToken: "first-file",
                             expiresAt: Date(timeIntervalSinceNow: 3600))
                         try firstFile.write(to: fileURL)
                         #expect(ClaudeOAuthCredentialsStore.invalidateCacheIfCredentialsFileChanged())
 
                         let cacheKey = KeychainCacheStore.Key.oauth(provider: .claude)
-                        let cachedData = self.makeCredentialsData(
+                        let cachedData = ClaudeCredentialTestFixture.data(
                             accessToken: "cached-token",
                             expiresAt: Date(timeIntervalSinceNow: 3600))
                         KeychainCacheStore.store(
@@ -62,7 +56,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                                 owner: .claudeCLI))
                         defer { KeychainCacheStore.clear(key: cacheKey) }
 
-                        let updatedFile = self.makeCredentialsData(
+                        let updatedFile = ClaudeCredentialTestFixture.data(
                             accessToken: "updated-file-token-longer",
                             expiresAt: Date(timeIntervalSinceNow: 3600))
                         try updatedFile.write(to: fileURL)
@@ -78,7 +72,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                         case let .found(entry):
                             let parsed = try ClaudeOAuthCredentials.parse(data: entry.data)
                             #expect(parsed.accessToken == "cached-token")
-                        case .missing, .temporarilyUnavailable, .invalid:
+                        case .interactionRequired, .missing, .temporarilyUnavailable, .invalid:
                             #expect(Bool(false), "Expected temporary unavailability not to clear Claude cache")
                         }
 
@@ -90,7 +84,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                         {
                         case .missing:
                             #expect(true)
-                        case .found, .temporarilyUnavailable, .invalid:
+                        case .found, .interactionRequired, .temporarilyUnavailable, .invalid:
                             #expect(Bool(false), "Expected pending invalidation to clear stale Claude cache")
                         }
                     }
@@ -102,7 +96,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
     @Test
     func `temporary keychain cache unavailability does not overwrite cache from credentials file fallback`() throws {
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
-        try KeychainCacheStore.withServiceOverrideForTesting(service) {
+        try self.withDeterministicCacheService(service) {
             try KeychainAccessGate.withTaskOverrideForTesting(true) {
                 KeychainCacheStore.setTestStoreForTesting(true)
                 defer { KeychainCacheStore.setTestStoreForTesting(false) }
@@ -117,13 +111,13 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
                         let fileURL = tempDir.appendingPathComponent("credentials.json")
                         try ClaudeOAuthCredentialsStore.withCredentialsURLOverrideForTesting(fileURL) {
-                            let fileData = self.makeCredentialsData(
+                            let fileData = ClaudeCredentialTestFixture.data(
                                 accessToken: "file-fallback-token",
                                 expiresAt: Date(timeIntervalSinceNow: 3600))
                             try fileData.write(to: fileURL)
 
                             let cacheKey = KeychainCacheStore.Key.oauth(provider: .claude)
-                            let cachedData = self.makeCredentialsData(
+                            let cachedData = ClaudeCredentialTestFixture.data(
                                 accessToken: "cached-token",
                                 expiresAt: Date(timeIntervalSinceNow: 3600))
                             KeychainCacheStore.store(
@@ -148,7 +142,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                             case let .found(entry):
                                 let parsed = try ClaudeOAuthCredentials.parse(data: entry.data)
                                 #expect(parsed.accessToken == "cached-token")
-                            case .missing, .temporarilyUnavailable, .invalid:
+                            case .interactionRequired, .missing, .temporarilyUnavailable, .invalid:
                                 #expect(Bool(false), "Expected file fallback not to overwrite unavailable cache")
                             }
                         }
@@ -161,14 +155,14 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
     @Test
     func `has cached credentials treats temporary keychain cache unavailability as present`() {
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
-        KeychainCacheStore.withServiceOverrideForTesting(service) {
+        self.withDeterministicCacheService(service) {
             KeychainCacheStore.setTestStoreForTesting(true)
             defer { KeychainCacheStore.setTestStoreForTesting(false) }
 
             ClaudeOAuthCredentialsStore.withIsolatedMemoryCacheForTesting {
                 ClaudeOAuthCredentialsStore.invalidateCache()
                 let cacheKey = KeychainCacheStore.Key.oauth(provider: .claude)
-                let cachedData = self.makeCredentialsData(
+                let cachedData = ClaudeCredentialTestFixture.data(
                     accessToken: "cached-token",
                     expiresAt: Date(timeIntervalSinceNow: 3600))
                 KeychainCacheStore.store(
@@ -191,7 +185,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
     @Test
     func `invalid keychain cache is cleared by load`() throws {
         let service = "com.steipete.codexbar.cache.tests.\(UUID().uuidString)"
-        try KeychainCacheStore.withServiceOverrideForTesting(service) {
+        try self.withDeterministicCacheService(service) {
             try KeychainAccessGate.withTaskOverrideForTesting(true) {
                 KeychainCacheStore.setTestStoreForTesting(true)
                 defer { KeychainCacheStore.setTestStoreForTesting(false) }
@@ -225,7 +219,7 @@ struct ClaudeOAuthCredentialsStoreTemporaryKeychainCacheTests {
                             {
                             case .missing:
                                 #expect(true)
-                            case .found, .temporarilyUnavailable, .invalid:
+                            case .found, .interactionRequired, .temporarilyUnavailable, .invalid:
                                 #expect(Bool(false), "Expected invalid Claude cache to be cleared")
                             }
                         }

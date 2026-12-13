@@ -1,11 +1,279 @@
 import Foundation
+import Testing
+@testable import CodexBarCore
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
-import Testing
-@testable import CodexBarCore
 
 struct ModelsDevPricingTests {
+    enum RefreshCase: String, CaseIterable, Sendable {
+        case missingProvider = "refresh preserves cache when fetched catalog drops cached provider"
+        case modelChurn = "refresh accepts model churn and preserves removed pricing as fallback"
+        case accumulatedFallback = "accumulated fallback models do not freeze later refreshes"
+        case reusedMapKey = "historical fallback does not overwrite a refreshed model that reuses its map key"
+        case renamedMapKey = "refresh updates cache when fetched catalog renames model key but keeps id"
+        case unpriceableMatch = "refresh preserves cache when fetched matching model is not priceable"
+        case canonicalAlias = "refresh updates cache when fetched catalog canonicalizes alias model id"
+        case newSnapshot = "refresh keeps historical pinned pricing while accepting a new snapshot"
+        case baseOnlyRefresh = "refresh preserves dated snapshot when fetched catalog only keeps base model"
+        case unpriceableOldModel = "refresh ignores unpriceable models in old cache continuity check"
+    }
+
+    private enum CatalogFixture {
+        case standard
+        case prices([String: [String: [String: Any]]])
+        case raw(String)
+        case models([String: [String: [String: Any]]])
+
+        func data() throws -> Data {
+            switch self {
+            case .standard: try ModelsDevPricingTests.fixtureData()
+            case let .prices(prices): try Data(CostUsagePricingFixtures.catalogJSON(prices).utf8)
+            case let .raw(json): Data(json.utf8)
+            case let .models(models): try Data(CostUsagePricingFixtures.catalogJSON(models: models).utf8)
+            }
+        }
+    }
+
+    private struct RefreshFixture {
+        let cached: CatalogFixture
+        let fetched: CatalogFixture
+        let expected: [(provider: String, model: String, inputPerMillion: Double, normalized: String?)]
+    }
+
+    // swiftlint:disable:next function_body_length
+    private static func refreshFixture(_ testCase: RefreshCase) -> RefreshFixture {
+        switch testCase {
+        case .missingProvider:
+            RefreshFixture(
+                cached: .standard,
+                fetched: .raw("""
+                {
+                  "openai": { "id": 7, "models": [] },
+                  "anthropic": {
+                    "id": "anthropic",
+                    "models": {
+                      "shared-model": {
+                        "id": "shared-model",
+                        "cost": { "input": 99, "output": 99 }
+                      }
+                    }
+                  }
+                }
+                """),
+                expected: [("openai", "gpt-4o-mini", 0.15, nil)])
+        case .modelChurn:
+            RefreshFixture(
+                cached: .standard,
+                fetched: .prices([
+                    "openai": [
+                        "shared-model": ["input": 99, "output": 99],
+                        "provider-a-new": ["input": 7, "output": 8],
+                    ],
+                    "anthropic": [
+                        "shared-model": ["input": 99, "output": 99],
+                    ],
+                    "google-vertex-anthropic": [
+                        "claude-sonnet-4-6": ["input": 99, "output": 99],
+                    ],
+                ]),
+                expected: [
+                    ("openai", "gpt-4o-mini", 0.15, nil),
+                    ("openai", "provider-a-new", 7, nil),
+                    ("openai", "shared-model", 99, nil),
+                ])
+        case .accumulatedFallback:
+            RefreshFixture(
+                cached: .prices([
+                    "openai": [
+                        "provider-a-old": ["input": 1, "output": 2],
+                    ],
+                    "anthropic": [
+                        "provider-b-old": ["input": 3, "output": 4],
+                    ],
+                    "stale-a": [
+                        "model-a": ["input": 5, "output": 6],
+                    ],
+                    "stale-b": [
+                        "model-b": ["input": 7, "output": 8],
+                    ],
+                    "stale-c": [
+                        "model-c": ["input": 9, "output": 10],
+                    ],
+                ]),
+                fetched: .prices([
+                    "openai": [
+                        "provider-a-new": ["input": 11, "output": 12],
+                    ],
+                    "anthropic": [
+                        "provider-b-new": ["input": 13, "output": 14],
+                    ],
+                ]),
+                expected: [("openai", "provider-a-new", 11, nil), ("stale-a", "model-a", 5, nil)])
+        case .reusedMapKey:
+            RefreshFixture(
+                cached: .models([
+                    "openai": [
+                        "rolling": ["id": "provider-a-old", "cost": ["input": 1, "output": 2]],
+                    ],
+                    "anthropic": [
+                        "provider-b-anchor": ["id": "provider-b-anchor", "cost": ["input": 3, "output": 4]],
+                    ],
+                ]),
+                fetched: .models([
+                    "openai": [
+                        "rolling": ["id": "provider-a-new", "cost": ["input": 99, "output": 100]],
+                    ],
+                    "anthropic": [
+                        "provider-b-anchor": ["id": "provider-b-anchor", "cost": ["input": 3, "output": 4]],
+                    ],
+                ]),
+                expected: [("openai", "provider-a-new", 99, nil), ("openai", "provider-a-old", 1, nil)])
+        case .renamedMapKey:
+            RefreshFixture(
+                cached: .standard,
+                fetched: .models([
+                    "openai": [
+                        "renamed-model-key": ["id": "gpt-4o-mini", "cost": ["input": 99, "output": 99]],
+                        "shared-model": ["id": "shared-model", "cost": ["input": 99, "output": 99]],
+                    ],
+                    "anthropic": [
+                        "claude-sonnet-4-6": ["id": "claude-sonnet-4-6", "cost": ["input": 99, "output": 99]],
+                        "shared-model": ["id": "shared-model", "cost": ["input": 99, "output": 99]],
+                    ],
+                    "google-vertex-anthropic": [
+                        "renamed-vertex-key": ["id": "claude-sonnet-4-6", "cost": ["input": 99, "output": 99]],
+                    ],
+                ]),
+                expected: [("openai", "gpt-4o-mini", 99, "gpt-4o-mini")])
+        case .unpriceableMatch:
+            RefreshFixture(
+                cached: .standard,
+                fetched: .prices([
+                    "openai": [
+                        "gpt-4o-mini": ["input": 99],
+                        "shared-model": ["input": 99, "output": 99],
+                    ],
+                    "anthropic": [
+                        "claude-sonnet-4-6": ["input": 99, "output": 99],
+                        "shared-model": ["input": 99, "output": 99],
+                    ],
+                    "google-vertex-anthropic": [
+                        "claude-sonnet-4-6": ["input": 99, "output": 99],
+                    ],
+                ]),
+                expected: [("openai", "gpt-4o-mini", 0.15, nil), ("openai", "shared-model", 99, nil)])
+        case .canonicalAlias:
+            RefreshFixture(
+                cached: .prices([
+                    "openai": [
+                        "gpt-4o-mini": ["input": 0.15, "output": 0.6],
+                    ],
+                    "anthropic": [
+                        "claude-sonnet-4-6": ["input": 3, "output": 15],
+                    ],
+                    "google-vertex-anthropic": [
+                        "snapshot-model@20250101": ["input": 3.1, "output": 15.1],
+                    ],
+                ]),
+                fetched: .prices([
+                    "openai": [
+                        "gpt-4o-mini": ["input": 99, "output": 99],
+                        "shared-model": ["input": 99, "output": 99],
+                    ],
+                    "anthropic": [
+                        "claude-sonnet-4-6": ["input": 99, "output": 99],
+                        "shared-model": ["input": 99, "output": 99],
+                    ],
+                    "google-vertex-anthropic": [
+                        "snapshot-model-20250101": ["input": 99, "output": 99],
+                    ],
+                ]),
+                expected: [
+                    ("google-vertex-anthropic", "snapshot-model@20250101", 99, nil),
+                    ("google-vertex-anthropic", "snapshot-model-20250101", 99, nil),
+                ])
+        case .newSnapshot:
+            RefreshFixture(
+                cached: .prices([
+                    "google-vertex-anthropic": [
+                        "snapshot-model@20250101": ["input": 3, "output": 15],
+                    ],
+                ]),
+                fetched: .prices([
+                    "openai": [
+                        "provider-a-anchor": ["input": 1, "output": 2],
+                    ],
+                    "anthropic": [
+                        "provider-b-anchor": ["input": 3, "output": 4],
+                    ],
+                    "google-vertex-anthropic": [
+                        "snapshot-model@20250201": ["input": 99, "output": 99],
+                    ],
+                ]),
+                expected: [
+                    ("google-vertex-anthropic", "snapshot-model@20250101", 3, nil),
+                    ("google-vertex-anthropic", "snapshot-model@20250201", 99, nil),
+                ])
+        case .baseOnlyRefresh:
+            RefreshFixture(
+                cached: .models([
+                    "openai": [
+                        "historical-map-key": ["id": "snapshot-model-2025-01-01", "cost": ["input": 3, "output": 15]],
+                    ],
+                    "anthropic": [
+                        "provider-b-anchor": ["id": "provider-b-anchor", "cost": ["input": 3, "output": 4]],
+                    ],
+                ]),
+                fetched: .prices([
+                    "openai": [
+                        "snapshot-model": ["input": 99, "output": 99],
+                    ],
+                    "anthropic": [
+                        "provider-b-anchor": ["input": 3, "output": 4],
+                    ],
+                ]),
+                expected: [("openai", "snapshot-model-2025-01-01", 3, nil), ("openai", "snapshot-model", 99, nil)])
+        case .unpriceableOldModel:
+            RefreshFixture(
+                cached: .models([
+                    "openai": [
+                        "gpt-4o-mini": ["id": "gpt-4o-mini", "cost": ["input": 0.15, "output": 0.6]],
+                        "unpriced-model": ["id": "unpriced-model"],
+                    ],
+                ]),
+                fetched: .prices([
+                    "openai": [
+                        "gpt-4o-mini": ["input": 99, "output": 99],
+                    ],
+                    "anthropic": [
+                        "provider-b-anchor": ["input": 3, "output": 4],
+                    ],
+                ]),
+                expected: [("openai", "gpt-4o-mini", 99, nil)])
+        }
+    }
+
+    @Test(arguments: RefreshCase.allCases)
+    func `catalog refresh preserves pricing across model churn`(testCase: RefreshCase) async throws {
+        let fixture = Self.refreshFixture(testCase)
+        let root = try Self.cacheRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let catalog = try JSONDecoder().decode(ModelsDevCatalog.self, from: fixture.cached.data())
+        ModelsDevCache.save(catalog: catalog, fetchedAt: Date(timeIntervalSince1970: 1), cacheRoot: root)
+        try await ModelsDevPricingPipeline.refreshIfNeeded(
+            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
+            cacheRoot: root,
+            client: ModelsDevClient(transport: MockTransport(
+                result: .success((fixture.fetched.data(), Self.response(status: 200))))))
+        for expected in fixture.expected {
+            let lookup = try #require(ModelsDevPricingPipeline.lookup(
+                providerID: expected.provider, modelID: expected.model, cacheRoot: root))
+            #expect(lookup.pricing.inputCostPerToken == expected.inputPerMillion / 1_000_000.0)
+            if let normalized = expected.normalized { #expect(lookup.normalizedModelID == normalized) }
+        }
+    }
+
     @Test
     func `parses models dev subset`() throws {
         let catalog = try Self.fixtureCatalog()
@@ -116,692 +384,314 @@ struct ModelsDevPricingTests {
 
         #expect(lookup.pricing.inputCostPerToken == 0.15 / 1_000_000.0)
     }
-
-    @Test
-    func `refresh preserves cache when fetched catalog drops cached provider`() async throws {
-        let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: old, cacheRoot: root)
-
-        let partialCatalog = Data("""
-        {
-          "openai": { "id": 7, "models": [] },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
-            cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((partialCatalog, Self.response(status: 200))))))
-
-        let lookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "gpt-4o-mini",
-            cacheRoot: root))
-
-        #expect(lookup.pricing.inputCostPerToken == 0.15 / 1_000_000.0)
-    }
 }
 
 extension ModelsDevPricingTests {
     @Test
-    func `refresh accepts model churn and preserves removed pricing as fallback`() async throws {
+    func `unknown model refresh makes newly published pricing available`() async throws {
         let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: old, cacheRoot: root)
+        let now = Date(timeIntervalSince1970: 10000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-901),
+            cacheRoot: root)
+        let refreshed = try Data(CostUsagePricingFixtures.catalogJSON([
+            "openai": [
+                "gpt-new": ["input": 2, "output": 8],
+            ],
+            "anthropic": [
+                "claude-new": ["input": 3, "output": 15],
+            ],
+        ]).utf8)
+        let transport = TrackingTransport(result: .success((refreshed, Self.response(status: 200))))
+        let client = ModelsDevClient(transport: transport)
 
-        let partialCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              },
-              "provider-a-new": {
-                "id": "provider-a-new",
-                "cost": { "input": 7, "output": 8 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "claude-sonnet-4-6": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["gpt-new"],
+            now: now,
             cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((partialCatalog, Self.response(status: 200))))))
-
-        let oldLookup = try #require(ModelsDevPricingPipeline.lookup(
+            client: client)
+        #expect(outcome == .pricingAvailable)
+        #expect(transport.calls == 1)
+        #expect(ModelsDevPricingPipeline.lookup(
             providerID: "openai",
-            modelID: "gpt-4o-mini",
-            cacheRoot: root))
-        let newLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "provider-a-new",
-            cacheRoot: root))
-        let updatedLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "shared-model",
-            cacheRoot: root))
-
-        #expect(oldLookup.pricing.inputCostPerToken == 0.15 / 1_000_000.0)
-        #expect(newLookup.pricing.inputCostPerToken == 7 / 1_000_000.0)
-        #expect(updatedLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
+            modelID: "gpt-new",
+            cacheRoot: root) != nil)
     }
 
     @Test
-    func `accumulated fallback models do not freeze later refreshes`() async throws {
+    func `unknown model refresh is bounded per provider cache`() async throws {
         let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        let cachedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "provider-a-old": { "id": "provider-a-old", "cost": { "input": 1, "output": 2 } }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-old": { "id": "provider-b-old", "cost": { "input": 3, "output": 4 } }
-            }
-          },
-          "stale-a": {
-            "id": "stale-a",
-            "models": {
-              "model-a": { "id": "model-a", "cost": { "input": 5, "output": 6 } }
-            }
-          },
-          "stale-b": {
-            "id": "stale-b",
-            "models": {
-              "model-b": { "id": "model-b", "cost": { "input": 7, "output": 8 } }
-            }
-          },
-          "stale-c": {
-            "id": "stale-c",
-            "models": {
-              "model-c": { "id": "model-c", "cost": { "input": 9, "output": 10 } }
-            }
-          }
-        }
-        """)
-        ModelsDevCache.save(catalog: cachedCatalog, fetchedAt: old, cacheRoot: root)
+        let now = Date(timeIntervalSince1970: 20000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-901),
+            cacheRoot: root)
+        let transport = try TrackingTransport(result: .success((
+            JSONEncoder().encode(Self.fixtureCatalog()),
+            Self.response(status: 200))))
+        let client = ModelsDevClient(transport: transport)
 
-        let fetchedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "provider-a-new": { "id": "provider-a-new", "cost": { "input": 11, "output": 12 } }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-new": { "id": "provider-b-new", "cost": { "input": 13, "output": 14 } }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
-            cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((fetchedCatalog, Self.response(status: 200))))))
-
-        let newLookup = try #require(ModelsDevPricingPipeline.lookup(
+        let first = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
             providerID: "openai",
-            modelID: "provider-a-new",
-            cacheRoot: root))
-        let fallbackLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "stale-a",
-            modelID: "model-a",
-            cacheRoot: root))
+            modelIDs: ["still-unknown"],
+            now: now,
+            cacheRoot: root,
+            client: client)
+        let second = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["another-unknown-model"],
+            now: now.addingTimeInterval(60),
+            cacheRoot: root,
+            client: client)
 
-        #expect(newLookup.pricing.inputCostPerToken == 11 / 1_000_000.0)
-        #expect(fallbackLookup.pricing.inputCostPerToken == 5 / 1_000_000.0)
+        #expect(first == .unavailable)
+        #expect(second == .unavailable)
+        #expect(transport.calls == 1)
     }
 
     @Test
-    func `historical fallback does not overwrite a refreshed model that reuses its map key`() async throws {
+    func `known requested model does not mask an unresolved unknown model`() async throws {
         let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        let cachedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "rolling": { "id": "provider-a-old", "cost": { "input": 1, "output": 2 } }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-anchor": { "id": "provider-b-anchor", "cost": { "input": 3, "output": 4 } }
-            }
-          }
-        }
-        """)
-        ModelsDevCache.save(catalog: cachedCatalog, fetchedAt: old, cacheRoot: root)
+        let now = Date(timeIntervalSince1970: 25000)
+        let catalog = try Self.catalog(CostUsagePricingFixtures.catalogJSON([
+            "openai": [
+                "already-priced": ["input": 1, "output": 2],
+            ],
+            "anthropic": [
+                "catalog-anchor": ["input": 3, "output": 4],
+            ],
+        ]))
+        ModelsDevCache.save(
+            catalog: catalog,
+            fetchedAt: now.addingTimeInterval(-901),
+            cacheRoot: root)
+        let transport = try TrackingTransport(result: .success((
+            JSONEncoder().encode(catalog),
+            Self.response(status: 200))))
 
-        let fetchedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "rolling": { "id": "provider-a-new", "cost": { "input": 99, "output": 100 } }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-anchor": { "id": "provider-b-anchor", "cost": { "input": 3, "output": 4 } }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["already-priced", "still-unknown"],
+            now: now,
             cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((fetchedCatalog, Self.response(status: 200))))))
+            client: ModelsDevClient(transport: transport))
 
-        let freshLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "provider-a-new",
-            cacheRoot: root))
-        let fallbackLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "provider-a-old",
-            cacheRoot: root))
-
-        #expect(freshLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
-        #expect(fallbackLookup.pricing.inputCostPerToken == 1 / 1_000_000.0)
+        #expect(outcome == .unavailable)
+        #expect(transport.calls == 1)
     }
 
     @Test
-    func `refresh updates cache when fetched catalog renames model key but keeps id`() async throws {
+    func `pricing added by a completed background refresh requests a rescan`() async throws {
         let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: old, cacheRoot: root)
+        let now = Date(timeIntervalSince1970: 30000)
+        let refreshed = try Data(CostUsagePricingFixtures.catalogJSON([
+            "openai": [
+                "gpt-new": ["input": 2, "output": 8],
+            ],
+            "anthropic": [
+                "claude-new": ["input": 3, "output": 15],
+            ],
+        ]).utf8)
+        let refreshedCatalog = try JSONDecoder().decode(ModelsDevCatalog.self, from: refreshed)
+        ModelsDevCache.save(catalog: refreshedCatalog, fetchedAt: now, cacheRoot: root)
+        let transport = TrackingTransport(result: .failure(MockError.failed))
 
-        let renamedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "renamed-model-key": {
-                "id": "gpt-4o-mini",
-                "cost": { "input": 99, "output": 99 }
-              },
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "claude-sonnet-4-6": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 99, "output": 99 }
-              },
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "renamed-vertex-key": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
-            cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((renamedCatalog, Self.response(status: 200))))))
-
-        let lookup = try #require(ModelsDevPricingPipeline.lookup(
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
             providerID: "openai",
-            modelID: "gpt-4o-mini",
-            cacheRoot: root))
+            modelIDs: ["gpt-new"],
+            now: now,
+            cacheRoot: root,
+            client: ModelsDevClient(transport: transport))
 
-        #expect(lookup.normalizedModelID == "gpt-4o-mini")
-        #expect(lookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
+        #expect(outcome == .pricingAvailable)
+        #expect(transport.calls == 0)
     }
 
     @Test
-    func `refresh preserves cache when fetched matching model is not priceable`() async throws {
+    func `ttl and unknown model refreshes share one download`() async throws {
         let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: old, cacheRoot: root)
+        let now = Date(timeIntervalSince1970: 40000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-ModelsDevCache.ttlSeconds - 1),
+            cacheRoot: root)
+        let transport = try TrackingTransport(
+            result: .success((JSONEncoder().encode(Self.fixtureCatalog()), Self.response(status: 200))),
+            delayNanoseconds: 100_000_000)
+        let client = ModelsDevClient(transport: transport)
 
-        let partialCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "gpt-4o-mini": {
-                "id": "gpt-4o-mini",
-                "cost": { "input": 99 }
-              },
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "claude-sonnet-4-6": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 99, "output": 99 }
-              },
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "claude-sonnet-4-6": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
+        async let ttl: Void = ModelsDevPricingPipeline.refreshIfNeeded(
+            now: now,
             cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((partialCatalog, Self.response(status: 200))))))
-
-        let lookup = try #require(ModelsDevPricingPipeline.lookup(
+            client: client)
+        async let unknown = ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
             providerID: "openai",
-            modelID: "gpt-4o-mini",
-            cacheRoot: root))
-        let updatedLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "shared-model",
-            cacheRoot: root))
+            modelIDs: ["still-unknown"],
+            now: now,
+            cacheRoot: root,
+            client: client)
+        _ = await (ttl, unknown)
 
-        #expect(lookup.pricing.inputCostPerToken == 0.15 / 1_000_000.0)
-        #expect(updatedLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
+        #expect(transport.calls == 1)
     }
 
     @Test
-    func `refresh updates cache when fetched catalog canonicalizes alias model id`() async throws {
+    func `completed ttl refresh bounds a following unknown model refresh`() async throws {
         let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        let cachedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "gpt-4o-mini": {
-                "id": "gpt-4o-mini",
-                "cost": { "input": 0.15, "output": 0.6 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "claude-sonnet-4-6": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 3, "output": 15 }
-              }
-            }
-          },
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "snapshot-model@20250101": {
-                "id": "snapshot-model@20250101",
-                "cost": { "input": 3.1, "output": 15.1 }
-              }
-            }
-          }
-        }
-        """)
-        ModelsDevCache.save(catalog: cachedCatalog, fetchedAt: old, cacheRoot: root)
+        let now = Date(timeIntervalSince1970: 45000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-ModelsDevCache.ttlSeconds - 1),
+            cacheRoot: root)
+        let transport = try TrackingTransport(result: .success((
+            JSONEncoder().encode(Self.fixtureCatalog()),
+            Self.response(status: 200))))
+        let client = ModelsDevClient(transport: transport)
 
-        let canonicalizedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "gpt-4o-mini": {
-                "id": "gpt-4o-mini",
-                "cost": { "input": 99, "output": 99 }
-              },
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "claude-sonnet-4-6": {
-                "id": "claude-sonnet-4-6",
-                "cost": { "input": 99, "output": 99 }
-              },
-              "shared-model": {
-                "id": "shared-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "snapshot-model-20250101": {
-                "id": "snapshot-model-20250101",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          }
-        }
-        """.utf8)
         await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
+            now: now,
             cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((canonicalizedCatalog, Self.response(status: 200))))))
+            client: client)
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["still-unknown"],
+            now: now,
+            cacheRoot: root,
+            client: client)
 
-        let aliasLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "google-vertex-anthropic",
-            modelID: "snapshot-model@20250101",
-            cacheRoot: root))
-        let canonicalLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "google-vertex-anthropic",
-            modelID: "snapshot-model-20250101",
-            cacheRoot: root))
-
-        #expect(aliasLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
-        #expect(canonicalLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
+        #expect(outcome == .unavailable)
+        #expect(transport.calls == 1)
     }
 
     @Test
-    func `fallback merge treats default alias as the canonical base model`() throws {
-        let cachedCatalog = try Self.catalog("""
-        {
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "base-model@default": {
-                "id": "base-model@default",
-                "cost": { "input": 3, "output": 15 }
-              }
-            }
-          }
-        }
-        """)
-        let refreshedCatalog = try Self.catalog("""
-        {
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "base-model": {
-                "id": "base-model",
-                "cost": { "input": 99, "output": 100 }
-              }
-            }
-          }
-        }
-        """)
+    func `failed ttl refresh bounds a following unknown model refresh within cooldown`() async throws {
+        let root = try Self.cacheRoot()
+        let now = Date(timeIntervalSince1970: 46000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-ModelsDevCache.ttlSeconds - 1),
+            cacheRoot: root)
+        let transport = TrackingTransport(result: .failure(MockError.failed))
+        let client = ModelsDevClient(transport: transport)
+
+        await ModelsDevPricingPipeline.refreshIfNeeded(
+            now: now,
+            cacheRoot: root,
+            client: client)
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["still-unknown"],
+            now: now,
+            cacheRoot: root,
+            client: client)
+
+        #expect(outcome == .unavailable)
+        #expect(transport.calls == 1)
+    }
+
+    @Test
+    func `failed unknown model refresh bounds a following ttl refresh within cooldown`() async throws {
+        let root = try Self.cacheRoot()
+        let now = Date(timeIntervalSince1970: 47000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-ModelsDevCache.ttlSeconds - 1),
+            cacheRoot: root)
+        let transport = TrackingTransport(result: .failure(MockError.failed))
+        let client = ModelsDevClient(transport: transport)
+
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["still-unknown"],
+            now: now,
+            cacheRoot: root,
+            client: client)
+        await ModelsDevPricingPipeline.refreshIfNeeded(
+            now: now,
+            cacheRoot: root,
+            client: client)
+
+        #expect(outcome == .unavailable)
+        #expect(transport.calls == 1)
+    }
+
+    @Test
+    func `ttl refresh rechecks cache freshness after coordination`() async throws {
+        let root = try Self.cacheRoot()
+        let now = Date(timeIntervalSince1970: 48000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: now.addingTimeInterval(-ModelsDevCache.ttlSeconds - 1),
+            cacheRoot: root)
+        #expect(ModelsDevCache.load(now: now, cacheRoot: root).isStale)
+
+        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: now, cacheRoot: root)
+        let transport = TrackingTransport(result: .failure(MockError.failed))
+        let cacheIsCurrent = await ModelsDevPricingPipeline.refreshStaleCache(
+            now: now,
+            cacheRoot: root,
+            client: ModelsDevClient(transport: transport))
+
+        #expect(cacheIsCurrent)
+        #expect(transport.calls == 0)
+    }
+
+    @Test
+    func `failed cache save does not report pricing available`() async throws {
+        let root = URL(fileURLWithPath: "/dev/null", isDirectory: true)
+        let now = Date(timeIntervalSince1970: 50000)
+        let refreshed = try Data(CostUsagePricingFixtures.catalogJSON([
+            "openai": [
+                "gpt-new": ["input": 2, "output": 8],
+            ],
+            "anthropic": [
+                "claude-new": ["input": 3, "output": 15],
+            ],
+        ]).utf8)
+
+        let outcome = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["gpt-new"],
+            now: now,
+            cacheRoot: root,
+            client: ModelsDevClient(transport: MockTransport(
+                result: .success((refreshed, Self.response(status: 200))))))
+
+        #expect(outcome == .unavailable)
+    }
+
+    @Test(arguments: [("anthropic", "base-model@default"), ("openai", "openai/base-model-v1:0")])
+    func `fallback merge treats provider aliases as canonical base models`(provider: String, alias: String) throws {
+        let cachedCatalog = try Self.catalog(CostUsagePricingFixtures.catalogJSON([
+            provider: [
+                alias: ["input": 3, "output": 15],
+            ],
+        ]))
+        let refreshedCatalog = try Self.catalog(CostUsagePricingFixtures.catalogJSON([
+            provider: [
+                "base-model": ["input": 99, "output": 100],
+            ],
+        ]))
 
         let merged = refreshedCatalog.mergingFallbackPricing(from: cachedCatalog)
         let aliasLookup = try #require(merged.pricing(
-            providerID: "anthropic",
-            modelID: "base-model@default"))
+            providerID: provider,
+            modelID: alias))
 
         #expect(aliasLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
-        #expect(merged.providers["anthropic"]?.models.count == 1)
-    }
-
-    @Test
-    func `fallback merge treats provider version alias as the canonical base model`() throws {
-        let cachedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "openai/base-model-v1:0": {
-                "id": "openai/base-model-v1:0",
-                "cost": { "input": 3, "output": 15 }
-              }
-            }
-          }
-        }
-        """)
-        let refreshedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "base-model": {
-                "id": "base-model",
-                "cost": { "input": 99, "output": 100 }
-              }
-            }
-          }
-        }
-        """)
-
-        let merged = refreshedCatalog.mergingFallbackPricing(from: cachedCatalog)
-        let aliasLookup = try #require(merged.pricing(
-            providerID: "openai",
-            modelID: "openai/base-model-v1:0"))
-
-        #expect(aliasLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
-        #expect(merged.providers["openai"]?.models.count == 1)
-    }
-
-    @Test
-    func `refresh keeps historical pinned pricing while accepting a new snapshot`() async throws {
-        let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        let cachedCatalog = try Self.catalog("""
-        {
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "snapshot-model@20250101": {
-                "id": "snapshot-model@20250101",
-                "cost": { "input": 3, "output": 15 }
-              }
-            }
-          }
-        }
-        """)
-        ModelsDevCache.save(catalog: cachedCatalog, fetchedAt: old, cacheRoot: root)
-
-        let fetchedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "provider-a-anchor": {
-                "id": "provider-a-anchor",
-                "cost": { "input": 1, "output": 2 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-anchor": {
-                "id": "provider-b-anchor",
-                "cost": { "input": 3, "output": 4 }
-              }
-            }
-          },
-          "google-vertex-anthropic": {
-            "id": "google-vertex-anthropic",
-            "models": {
-              "snapshot-model@20250201": {
-                "id": "snapshot-model@20250201",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
-            cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((fetchedCatalog, Self.response(status: 200))))))
-
-        let oldLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "google-vertex-anthropic",
-            modelID: "snapshot-model@20250101",
-            cacheRoot: root))
-        let newLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "google-vertex-anthropic",
-            modelID: "snapshot-model@20250201",
-            cacheRoot: root))
-
-        #expect(oldLookup.pricing.inputCostPerToken == 3 / 1_000_000.0)
-        #expect(newLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
-    }
-
-    @Test
-    func `refresh preserves dated snapshot when fetched catalog only keeps base model`() async throws {
-        let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        let cachedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "historical-map-key": {
-                "id": "snapshot-model-2025-01-01",
-                "cost": { "input": 3, "output": 15 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-anchor": {
-                "id": "provider-b-anchor",
-                "cost": { "input": 3, "output": 4 }
-              }
-            }
-          }
-        }
-        """)
-        ModelsDevCache.save(catalog: cachedCatalog, fetchedAt: old, cacheRoot: root)
-
-        let fetchedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "snapshot-model": {
-                "id": "snapshot-model",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-anchor": {
-                "id": "provider-b-anchor",
-                "cost": { "input": 3, "output": 4 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
-            cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((fetchedCatalog, Self.response(status: 200))))))
-
-        let snapshotLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "snapshot-model-2025-01-01",
-            cacheRoot: root))
-        let baseLookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "snapshot-model",
-            cacheRoot: root))
-
-        #expect(snapshotLookup.pricing.inputCostPerToken == 3 / 1_000_000.0)
-        #expect(baseLookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
+        #expect(merged.providers[provider]?.models.count == 1)
     }
 
     @Test
     func `compact snapshot alias prefers snapshot pricing over base pricing`() throws {
-        let catalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "snapshot-model": {
-                "id": "snapshot-model",
-                "cost": { "input": 99, "output": 100 }
-              },
-              "snapshot-model-20250101": {
-                "id": "snapshot-model-20250101",
-                "cost": { "input": 3, "output": 15 }
-              }
-            }
-          }
-        }
-        """)
+        let catalog = try Self.catalog(CostUsagePricingFixtures.catalogJSON([
+            "openai": [
+                "snapshot-model": ["input": 99, "output": 100],
+                "snapshot-model-20250101": ["input": 3, "output": 15],
+            ],
+        ]))
 
         let lookup = try #require(catalog.pricing(
             providerID: "openai",
@@ -809,64 +699,6 @@ extension ModelsDevPricingTests {
 
         #expect(lookup.pricing.inputCostPerToken == 3 / 1_000_000.0)
         #expect(lookup.normalizedModelID == "snapshot-model-20250101")
-    }
-
-    @Test
-    func `refresh ignores unpriceable models in old cache continuity check`() async throws {
-        let root = try Self.cacheRoot()
-        let old = Date(timeIntervalSince1970: 1)
-        let cachedCatalog = try Self.catalog("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "gpt-4o-mini": {
-                "id": "gpt-4o-mini",
-                "cost": { "input": 0.15, "output": 0.6 }
-              },
-              "unpriced-model": {
-                "id": "unpriced-model"
-              }
-            }
-          }
-        }
-        """)
-        ModelsDevCache.save(catalog: cachedCatalog, fetchedAt: old, cacheRoot: root)
-
-        let fetchedCatalog = Data("""
-        {
-          "openai": {
-            "id": "openai",
-            "models": {
-              "gpt-4o-mini": {
-                "id": "gpt-4o-mini",
-                "cost": { "input": 99, "output": 99 }
-              }
-            }
-          },
-          "anthropic": {
-            "id": "anthropic",
-            "models": {
-              "provider-b-anchor": {
-                "id": "provider-b-anchor",
-                "cost": { "input": 3, "output": 4 }
-              }
-            }
-          }
-        }
-        """.utf8)
-        await ModelsDevPricingPipeline.refreshIfNeeded(
-            now: Date(timeIntervalSince1970: 1 + ModelsDevCache.ttlSeconds + 1),
-            cacheRoot: root,
-            client: ModelsDevClient(transport: MockTransport(
-                result: .success((fetchedCatalog, Self.response(status: 200))))))
-
-        let lookup = try #require(ModelsDevPricingPipeline.lookup(
-            providerID: "openai",
-            modelID: "gpt-4o-mini",
-            cacheRoot: root))
-
-        #expect(lookup.pricing.inputCostPerToken == 99 / 1_000_000.0)
     }
 
     @Test
@@ -964,6 +796,60 @@ extension ModelsDevPricingTests {
     }
 
     @Test
+    func `memo invalidates when cache file size changes`() throws {
+        let root = try Self.cacheRoot()
+        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: Date(), cacheRoot: root)
+        let url = ModelsDevCache.cacheFileURL(cacheRoot: root)
+        let pinnedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: pinnedDate], ofItemAtPath: url.path)
+        let primed = try #require(ModelsDevCache.load(cacheRoot: root).artifact)
+        let originalSize = try #require(
+            try (FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber).intValue
+
+        // Same pinned mtime, larger invalid payload: a memo keyed only on mtime would still hit.
+        try Data(repeating: 0x7B, count: originalSize + 16).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: pinnedDate], ofItemAtPath: url.path)
+
+        let reloaded = ModelsDevCache.load(cacheRoot: root)
+        #expect(reloaded.artifact != primed)
+        #expect(reloaded.error == .invalidJSON)
+    }
+
+    @Test
+    func `memo invalidates when cache file mtime changes`() throws {
+        let root = try Self.cacheRoot()
+        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: Date(), cacheRoot: root)
+        let url = ModelsDevCache.cacheFileURL(cacheRoot: root)
+        let pinnedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: pinnedDate], ofItemAtPath: url.path)
+        let primed = try #require(ModelsDevCache.load(cacheRoot: root).artifact)
+
+        let size = try #require(
+            try (FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber).intValue
+        try Data(repeating: 0, count: size).write(to: url)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_700_000_100)],
+            ofItemAtPath: url.path)
+
+        let reloaded = ModelsDevCache.load(cacheRoot: root)
+        #expect(reloaded.artifact != primed)
+        #expect(reloaded.error == .invalidJSON)
+    }
+
+    @Test
+    func `load records one initial metadata snapshot per call`() throws {
+        let root = try Self.cacheRoot()
+        try ModelsDevCache.save(catalog: Self.fixtureCatalog(), fetchedAt: Date(), cacheRoot: root)
+        let recorder = ModelsDevCache.MetadataReadRecorder()
+        ModelsDevCache.withMetadataReadRecorderForTesting(recorder) {
+            _ = ModelsDevCache.load(cacheRoot: root)
+            #expect(recorder.snapshot() == 1)
+            _ = ModelsDevCache.load(cacheRoot: root)
+            #expect(recorder.snapshot() == 2)
+        }
+    }
+
+    @Test
     func `client fetches with mock transport`() async throws {
         let data = try Self.fixtureData()
         let client = ModelsDevClient(transport: MockTransport(result: .success((data, Self.response(status: 200)))))
@@ -1044,15 +930,25 @@ private struct MockTransport: ModelsDevHTTPTransport {
 }
 
 private final class TrackingTransport: ModelsDevHTTPTransport, @unchecked Sendable {
-    private(set) var calls = 0
+    private let lock = NSLock()
+    private var callCount = 0
     let result: Result<(Data, URLResponse), Error>
+    let delayNanoseconds: UInt64
 
-    init(result: Result<(Data, URLResponse), Error>) {
+    var calls: Int {
+        self.lock.withLock { self.callCount }
+    }
+
+    init(result: Result<(Data, URLResponse), Error>, delayNanoseconds: UInt64 = 0) {
         self.result = result
+        self.delayNanoseconds = delayNanoseconds
     }
 
     func data(for _: URLRequest) async throws -> (Data, URLResponse) {
-        self.calls += 1
+        self.lock.withLock { self.callCount += 1 }
+        if self.delayNanoseconds > 0 {
+            try await Task.sleep(nanoseconds: self.delayNanoseconds)
+        }
         return try self.result.get()
     }
 }

@@ -6,11 +6,7 @@ struct UsagePaceTests {
     @Test
     func `weekly pace computes delta and eta`() {
         let now = Date(timeIntervalSince1970: 0)
-        let window = RateWindow(
-            usedPercent: 50,
-            windowMinutes: 10080,
-            resetsAt: now.addingTimeInterval(4 * 24 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(50, minutes: 10080, resetsAt: now.addingTimeInterval(4 * 24 * 3600))
 
         let pace = UsagePace.weekly(window: window, now: now)
 
@@ -28,11 +24,7 @@ struct UsagePaceTests {
     @Test
     func `weekly pace marks lasts to reset when usage is low`() {
         let now = Date(timeIntervalSince1970: 0)
-        let window = RateWindow(
-            usedPercent: 5,
-            windowMinutes: 10080,
-            resetsAt: now.addingTimeInterval(4 * 24 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(5, minutes: 10080, resetsAt: now.addingTimeInterval(4 * 24 * 3600))
 
         let pace = UsagePace.weekly(window: window, now: now)
 
@@ -42,21 +34,39 @@ struct UsagePaceTests {
         #expect(pace.etaSeconds == nil)
         #expect(pace.runOutProbability == nil)
         #expect(pace.stage == .farBehind)
+        #expect(abs((pace.speedMultiplierToReset ?? 0) - 14.25) < 0.01)
+    }
+
+    @Test
+    func `weekly pace speed headroom uses remaining burn capacity`() throws {
+        let now = Date(timeIntervalSince1970: 0)
+        let window = paceWindow(70, minutes: 10080, resetsAt: now.addingTimeInterval(0.7 * 24 * 3600))
+
+        let pace = try #require(UsagePace.weekly(window: window, now: now))
+
+        #expect(abs(pace.expectedUsedPercent - 90) < 0.01)
+        #expect(pace.willLastToReset)
+        #expect(abs((pace.speedMultiplierToReset ?? 0) - 3.857) < 0.01)
+    }
+
+    @Test
+    func `historical pace speed headroom uses projected remaining usage`() {
+        let pace = UsagePace.historical(
+            expectedUsedPercent: 45,
+            actualUsedPercent: 20,
+            etaSeconds: nil,
+            willLastToReset: true,
+            runOutProbability: 0,
+            projectedRemainingUsage: 20)
+
+        #expect(pace.speedMultiplierToReset == 4)
     }
 
     @Test
     func `weekly pace hides when reset missing or outside window`() {
         let now = Date(timeIntervalSince1970: 0)
-        let missing = RateWindow(
-            usedPercent: 10,
-            windowMinutes: 10080,
-            resetsAt: nil,
-            resetDescription: nil)
-        let tooFar = RateWindow(
-            usedPercent: 10,
-            windowMinutes: 10080,
-            resetsAt: now.addingTimeInterval(9 * 24 * 3600),
-            resetDescription: nil)
+        let missing = paceWindow(10, minutes: 10080, resetsAt: nil)
+        let tooFar = paceWindow(10, minutes: 10080, resetsAt: now.addingTimeInterval(9 * 24 * 3600))
 
         #expect(UsagePace.weekly(window: missing, now: now) == nil)
         #expect(UsagePace.weekly(window: tooFar, now: now) == nil)
@@ -65,11 +75,7 @@ struct UsagePaceTests {
     @Test
     func `weekly pace hides when usage exists but no elapsed`() {
         let now = Date(timeIntervalSince1970: 0)
-        let window = RateWindow(
-            usedPercent: 12,
-            windowMinutes: 10080,
-            resetsAt: now.addingTimeInterval(7 * 24 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(12, minutes: 10080, resetsAt: now.addingTimeInterval(7 * 24 * 3600))
 
         let pace = UsagePace.weekly(window: window, now: now)
 
@@ -100,11 +106,7 @@ struct UsagePaceTests {
         // "now" is Friday Jun 12 18:00 (30 hours before reset)
         let now = resetsAt.addingTimeInterval(-30 * 3600)
 
-        let window = RateWindow(
-            usedPercent: 100,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(100, minutes: 10080, resetsAt: resetsAt)
 
         let pace7 = try #require(UsagePace.weekly(window: window, now: now, workDays: nil))
         let pace5 = try #require(UsagePace.weekly(
@@ -119,6 +121,27 @@ struct UsagePaceTests {
         // 5-day workday: expected = 95%, so 100% actual remains within the on-pace threshold.
         #expect(abs(pace5.expectedUsedPercent - 95) < 0.01)
         #expect(abs(pace5.deltaPercent) <= 5)
+    }
+
+    @Test
+    func `six work days includes Saturday and excludes Sunday`() throws {
+        let calendar = Self.utcCalendar
+        let reset = try Self.date(year: 2026, month: 6, day: 15, hour: 0, calendar: calendar)
+        let window = paceWindow(90, minutes: 10080, resetsAt: reset)
+
+        let saturday = try #require(UsagePace.weekly(
+            window: window,
+            now: reset.addingTimeInterval(-36 * 3600),
+            workDays: 6,
+            calendar: calendar))
+        let sunday = try #require(UsagePace.weekly(
+            window: window,
+            now: reset.addingTimeInterval(-12 * 3600),
+            workDays: 6,
+            calendar: calendar))
+
+        #expect(abs(saturday.expectedUsedPercent - 100 * 5.5 / 6) < 0.01)
+        #expect(sunday.expectedUsedPercent == 100)
     }
 
     @Test
@@ -142,11 +165,7 @@ struct UsagePaceTests {
         // Thu Jun 11 00:00 (3 days before reset).
         let now = resetsAt.addingTimeInterval(-72 * 3600)
 
-        let window = RateWindow(
-            usedPercent: 60,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(60, minutes: 10080, resetsAt: resetsAt)
 
         let pace5 = try #require(UsagePace.weekly(
             window: window,
@@ -159,35 +178,15 @@ struct UsagePaceTests {
         #expect(abs(pace5.deltaPercent) < 0.01)
     }
 
-    @Test
-    func `workday aware exhausted quota does not last through weekend`() throws {
+    @Test(arguments: [7, 13])
+    func `workday aware exhausted quota stays exhausted on non workdays`(day: Int) throws {
         let calendar = Self.utcCalendar
-
         let resetsAt = try #require(calendar.date(from: DateComponents(
-            calendar: calendar,
-            timeZone: calendar.timeZone,
-            year: 2026,
-            month: 6,
-            day: 14)))
+            calendar: calendar, timeZone: calendar.timeZone, year: 2026, month: 6, day: 14)))
         let now = try #require(calendar.date(from: DateComponents(
-            calendar: calendar,
-            timeZone: calendar.timeZone,
-            year: 2026,
-            month: 6,
-            day: 13,
-            hour: 12)))
-        let window = RateWindow(
-            usedPercent: 100,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
-
-        let pace = try #require(UsagePace.weekly(
-            window: window,
-            now: now,
-            workDays: 5,
-            calendar: calendar))
-
+            calendar: calendar, timeZone: calendar.timeZone, year: 2026, month: 6, day: day, hour: 12)))
+        let window = paceWindow(100, minutes: 10080, resetsAt: resetsAt)
+        let pace = try #require(UsagePace.weekly(window: window, now: now, workDays: 5, calendar: calendar))
         #expect(pace.willLastToReset == false)
         #expect(pace.etaSeconds == 0)
     }
@@ -209,11 +208,7 @@ struct UsagePaceTests {
             month: 6,
             day: 8,
             hour: 12)))
-        let window = RateWindow(
-            usedPercent: 20,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(20, minutes: 10080, resetsAt: resetsAt)
 
         let pace = try #require(UsagePace.weekly(
             window: window,
@@ -240,11 +235,7 @@ struct UsagePaceTests {
             day: 12,
             hour: 12,
             calendar: calendar)
-        let window = RateWindow(
-            usedPercent: 60,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(60, minutes: 10080, resetsAt: resetsAt)
 
         let pace = try #require(UsagePace.weekly(
             window: window,
@@ -278,11 +269,7 @@ struct UsagePaceTests {
             day: 14,
             hour: 12,
             calendar: calendar)
-        let window = RateWindow(
-            usedPercent: 60,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(60, minutes: 10080, resetsAt: resetsAt)
 
         let saturdayPace = try #require(UsagePace.weekly(
             window: window,
@@ -315,11 +302,7 @@ struct UsagePaceTests {
             day: 8,
             hour: 0,
             calendar: calendar)
-        let window = RateWindow(
-            usedPercent: 0,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(0, minutes: 10080, resetsAt: resetsAt)
 
         let before = try #require(UsagePace.weekly(
             window: window,
@@ -362,11 +345,7 @@ struct UsagePaceTests {
             month: 6,
             day: 7,
             hour: 12)))
-        let window = RateWindow(
-            usedPercent: 0,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(0, minutes: 10080, resetsAt: resetsAt)
 
         let pace = try #require(UsagePace.weekly(
             window: window,
@@ -377,39 +356,6 @@ struct UsagePaceTests {
         #expect(pace.expectedUsedPercent == 0)
         #expect(pace.willLastToReset == false)
         #expect(pace.etaSeconds == nil)
-    }
-
-    @Test
-    func `workday aware exhausted quota stays exhausted before first workday`() throws {
-        let calendar = Self.utcCalendar
-
-        let resetsAt = try #require(calendar.date(from: DateComponents(
-            calendar: calendar,
-            timeZone: calendar.timeZone,
-            year: 2026,
-            month: 6,
-            day: 14)))
-        let now = try #require(calendar.date(from: DateComponents(
-            calendar: calendar,
-            timeZone: calendar.timeZone,
-            year: 2026,
-            month: 6,
-            day: 7,
-            hour: 12)))
-        let window = RateWindow(
-            usedPercent: 100,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
-
-        let pace = try #require(UsagePace.weekly(
-            window: window,
-            now: now,
-            workDays: 5,
-            calendar: calendar))
-
-        #expect(pace.willLastToReset == false)
-        #expect(pace.etaSeconds == 0)
     }
 
     @Test
@@ -430,11 +376,7 @@ struct UsagePaceTests {
             month: 6,
             day: 8,
             hour: 12)))
-        let window = RateWindow(
-            usedPercent: 10,
-            windowMinutes: 10080,
-            resetsAt: resetsAt,
-            resetDescription: nil)
+        let window = paceWindow(10, minutes: 10080, resetsAt: resetsAt)
 
         let pace = try #require(UsagePace.weekly(
             window: window,
@@ -451,11 +393,7 @@ struct UsagePaceTests {
     @Test
     func `workday aware pace falls back to linear when workDays is nil or 7`() throws {
         let now = Date(timeIntervalSince1970: 0)
-        let window = RateWindow(
-            usedPercent: 50,
-            windowMinutes: 10080,
-            resetsAt: now.addingTimeInterval(4 * 24 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(50, minutes: 10080, resetsAt: now.addingTimeInterval(4 * 24 * 3600))
 
         let paceNil = try #require(UsagePace.weekly(window: window, now: now, workDays: nil))
         let pace7 = try #require(UsagePace.weekly(window: window, now: now, workDays: 7))
@@ -467,14 +405,23 @@ struct UsagePaceTests {
     }
 
     @Test
+    func `workdays off linear weekly pace keeps deficit sign`() throws {
+        let now = Date(timeIntervalSince1970: 0)
+        let window = paceWindow(88, minutes: 10080, resetsAt: now.addingTimeInterval(2 * 24 * 3600 + 19 * 3600))
+
+        let pace = try #require(UsagePace.weekly(window: window, now: now, workDays: nil))
+
+        #expect(abs(pace.expectedUsedPercent - (101.0 / 168.0 * 100.0)) < 0.01)
+        #expect(pace.deltaPercent > 25)
+        #expect(pace.stage == .farAhead)
+        #expect(pace.willLastToReset == false)
+    }
+
+    @Test
     func `workday aware pace ignores non weekly windows`() throws {
         let now = Date(timeIntervalSince1970: 0)
         // 300-minute session window — workDays should have no effect
-        let window = RateWindow(
-            usedPercent: 50,
-            windowMinutes: 300,
-            resetsAt: now.addingTimeInterval(2 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(50, minutes: 300, resetsAt: now.addingTimeInterval(2 * 3600))
 
         let paceNoWork = try #require(
             UsagePace.weekly(window: window, now: now, defaultWindowMinutes: 300, workDays: nil))
@@ -487,11 +434,7 @@ struct UsagePaceTests {
     @Test
     func `session pace computes delta and eta for five hour window`() {
         let now = Date(timeIntervalSince1970: 0)
-        let window = RateWindow(
-            usedPercent: 50,
-            windowMinutes: 300,
-            resetsAt: now.addingTimeInterval(2 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(50, minutes: 300, resetsAt: now.addingTimeInterval(2 * 3600))
 
         let pace = UsagePace.weekly(window: window, now: now, defaultWindowMinutes: 300)
 
@@ -506,11 +449,7 @@ struct UsagePaceTests {
     @Test
     func `one work day falls back to linear pace`() throws {
         let now = Date(timeIntervalSince1970: 0)
-        let window = RateWindow(
-            usedPercent: 50,
-            windowMinutes: 10080,
-            resetsAt: now.addingTimeInterval(4 * 24 * 3600),
-            resetDescription: nil)
+        let window = paceWindow(50, minutes: 10080, resetsAt: now.addingTimeInterval(4 * 24 * 3600))
 
         let paceOne = try #require(UsagePace.weekly(window: window, now: now, workDays: 1))
         let paceNil = try #require(UsagePace.weekly(window: window, now: now))

@@ -163,60 +163,97 @@ struct GeminiStatusProbePlanTests {
         #expect(usage.tertiary?.remainingPercent == 80.0)
     }
 
-    @Test
-    func `detects paid from standard tier`() async throws {
-        let env = try GeminiTestEnvironment()
-        defer { env.cleanup() }
-        try env.writeCredentials(
-            accessToken: "token",
-            refreshToken: nil,
-            expiry: Date().addingTimeInterval(3600),
-            idToken: nil)
-
-        let dataLoader = GeminiAPITestHelpers.dataLoader { request in
-            guard let url = request.url, let host = url.host else {
-                throw URLError(.badURL)
-            }
-            switch host {
-            case "cloudresourcemanager.googleapis.com":
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.jsonData(["projects": []]))
-            case "cloudcode-pa.googleapis.com":
-                if url.path == "/v1internal:loadCodeAssist" {
-                    return GeminiAPITestHelpers.response(
-                        url: url.absoluteString,
-                        status: 200,
-                        body: GeminiAPITestHelpers.loadCodeAssistStandardTierResponse())
-                }
-                if url.path != "/v1internal:retrieveUserQuota" {
-                    return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-                }
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.sampleQuotaResponse())
-            default:
-                return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-            }
-        }
-
-        let probe = GeminiStatusProbe(timeout: 1, homeDirectory: env.homeURL.path, dataLoader: dataLoader)
-        let snapshot = try await probe.fetch()
-        #expect(snapshot.accountPlan == "Paid")
+    private struct PlanCase: Sendable {
+        let name: String
+        let idToken: String?
+        let response: Data
+        let status: Int
+        let quota: Data
+        let expected: String?
     }
 
-    @Test
-    func `detects workspace from free tier with hosted domain`() async throws {
+    @Test(arguments: [
+        PlanCase(
+            name: "detects paid from standard tier",
+            idToken: nil,
+            response: GeminiAPITestHelpers.loadCodeAssistStandardTierResponse(),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Paid"),
+        PlanCase(
+            name: "detects workspace from free tier with hosted domain",
+            idToken: GeminiAPITestHelpers.makeIDToken(email: "user@company.com", hostedDomain: "company.com"),
+            response: GeminiAPITestHelpers.loadCodeAssistFreeTierResponse(),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Workspace"),
+        PlanCase(
+            name: "detects consumer plus from free tier with paid tier name",
+            idToken: GeminiAPITestHelpers.makeIDToken(email: "user@gmail.com"),
+            response: GeminiAPITestHelpers.loadCodeAssistConsumerPlusResponse(),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Plus"),
+        PlanCase(
+            name: "uses paid tier name for standard tier subscriptions",
+            idToken: nil,
+            response: GeminiAPITestHelpers.loadCodeAssistGoogleOneProResponse(),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Gemini Code Assist in Google One AI Pro"),
+        PlanCase(
+            name: "paid tier name overrides workspace fallback",
+            idToken: GeminiAPITestHelpers.makeIDToken(email: "user@example.com", hostedDomain: "example.com"),
+            response: GeminiAPITestHelpers.loadCodeAssistResponse(tierId: "free-tier", paidTierName: "Plus"),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Plus"),
+        PlanCase(
+            name: "paid tier name survives unknown current tier",
+            idToken: GeminiAPITestHelpers.makeIDToken(email: "user@example.com"),
+            response: GeminiAPITestHelpers.loadCodeAssistResponse(
+                tierId: "future-tier",
+                paidTierName: "Gemini Code Assist in Google One AI Pro"),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Gemini Code Assist in Google One AI Pro"),
+        PlanCase(
+            name: "paid tier name survives missing current tier",
+            idToken: GeminiAPITestHelpers.makeIDToken(email: "user@example.com"),
+            response: GeminiAPITestHelpers.loadCodeAssistResponse(tierId: nil, paidTierName: "Plus"),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Plus"),
+        PlanCase(
+            name: "detects free from free tier without hosted domain",
+            idToken: GeminiAPITestHelpers.makeIDToken(email: "user@gmail.com"),
+            response: GeminiAPITestHelpers.loadCodeAssistFreeTierResponse(),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleFlashQuotaResponse(),
+            expected: "Free"),
+        PlanCase(
+            name: "detects legacy from legacy tier",
+            idToken: nil,
+            response: GeminiAPITestHelpers.loadCodeAssistLegacyTierResponse(),
+            status: 200,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: "Legacy"),
+        PlanCase(
+            name: "leaves blank when load code assist fails",
+            idToken: nil,
+            response: Data(),
+            status: 500,
+            quota: GeminiAPITestHelpers.sampleQuotaResponse(),
+            expected: nil),
+    ])
+    private func `detects account plan from tier and identity`(_ fixture: PlanCase) async throws {
         let env = try GeminiTestEnvironment()
         defer { env.cleanup() }
-        let idToken = GeminiAPITestHelpers.makeIDToken(email: "user@company.com", hostedDomain: "company.com")
         try env.writeCredentials(
             accessToken: "token",
             refreshToken: nil,
             expiry: Date().addingTimeInterval(3600),
-            idToken: idToken)
+            idToken: fixture.idToken)
 
         let dataLoader = GeminiAPITestHelpers.dataLoader { request in
             guard let url = request.url, let host = url.host else {
@@ -231,62 +268,13 @@ struct GeminiStatusProbePlanTests {
             case "cloudcode-pa.googleapis.com":
                 if url.path == "/v1internal:loadCodeAssist" {
                     return GeminiAPITestHelpers.response(
-                        url: url.absoluteString,
-                        status: 200,
-                        body: GeminiAPITestHelpers.loadCodeAssistFreeTierResponse())
+                        url: url.absoluteString, status: fixture.status, body: fixture.response)
                 }
-                if url.path != "/v1internal:retrieveUserQuota" {
-                    return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-                }
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.sampleQuotaResponse())
-            default:
-                return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-            }
-        }
-
-        let probe = GeminiStatusProbe(timeout: 1, homeDirectory: env.homeURL.path, dataLoader: dataLoader)
-        let snapshot = try await probe.fetch()
-        #expect(snapshot.accountPlan == "Workspace")
-    }
-
-    @Test
-    func `detects free from free tier without hosted domain`() async throws {
-        let env = try GeminiTestEnvironment()
-        defer { env.cleanup() }
-        let idToken = GeminiAPITestHelpers.makeIDToken(email: "user@gmail.com")
-        try env.writeCredentials(
-            accessToken: "token",
-            refreshToken: nil,
-            expiry: Date().addingTimeInterval(3600),
-            idToken: idToken)
-
-        let dataLoader = GeminiAPITestHelpers.dataLoader { request in
-            guard let url = request.url, let host = url.host else {
-                throw URLError(.badURL)
-            }
-            switch host {
-            case "cloudresourcemanager.googleapis.com":
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.jsonData(["projects": []]))
-            case "cloudcode-pa.googleapis.com":
-                if url.path == "/v1internal:loadCodeAssist" {
+                if url.path == "/v1internal:retrieveUserQuota" {
                     return GeminiAPITestHelpers.response(
-                        url: url.absoluteString,
-                        status: 200,
-                        body: GeminiAPITestHelpers.loadCodeAssistFreeTierResponse())
+                        url: url.absoluteString, status: 200, body: fixture.quota)
                 }
-                if url.path != "/v1internal:retrieveUserQuota" {
-                    return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-                }
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.sampleFlashQuotaResponse())
+                return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
             default:
                 return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
             }
@@ -294,94 +282,6 @@ struct GeminiStatusProbePlanTests {
 
         let probe = GeminiStatusProbe(timeout: 1, homeDirectory: env.homeURL.path, dataLoader: dataLoader)
         let snapshot = try await probe.fetch()
-        #expect(snapshot.accountPlan == "Free")
-    }
-
-    @Test
-    func `detects legacy from legacy tier`() async throws {
-        let env = try GeminiTestEnvironment()
-        defer { env.cleanup() }
-        try env.writeCredentials(
-            accessToken: "token",
-            refreshToken: nil,
-            expiry: Date().addingTimeInterval(3600),
-            idToken: nil)
-
-        let dataLoader = GeminiAPITestHelpers.dataLoader { request in
-            guard let url = request.url, let host = url.host else {
-                throw URLError(.badURL)
-            }
-            switch host {
-            case "cloudresourcemanager.googleapis.com":
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.jsonData(["projects": []]))
-            case "cloudcode-pa.googleapis.com":
-                if url.path == "/v1internal:loadCodeAssist" {
-                    return GeminiAPITestHelpers.response(
-                        url: url.absoluteString,
-                        status: 200,
-                        body: GeminiAPITestHelpers.loadCodeAssistLegacyTierResponse())
-                }
-                if url.path != "/v1internal:retrieveUserQuota" {
-                    return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-                }
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.sampleQuotaResponse())
-            default:
-                return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-            }
-        }
-
-        let probe = GeminiStatusProbe(timeout: 1, homeDirectory: env.homeURL.path, dataLoader: dataLoader)
-        let snapshot = try await probe.fetch()
-        #expect(snapshot.accountPlan == "Legacy")
-    }
-
-    @Test
-    func `leaves blank when load code assist fails`() async throws {
-        let env = try GeminiTestEnvironment()
-        defer { env.cleanup() }
-        try env.writeCredentials(
-            accessToken: "token",
-            refreshToken: nil,
-            expiry: Date().addingTimeInterval(3600),
-            idToken: nil)
-
-        let dataLoader = GeminiAPITestHelpers.dataLoader { request in
-            guard let url = request.url, let host = url.host else {
-                throw URLError(.badURL)
-            }
-            switch host {
-            case "cloudresourcemanager.googleapis.com":
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.jsonData(["projects": []]))
-            case "cloudcode-pa.googleapis.com":
-                if url.path == "/v1internal:loadCodeAssist" {
-                    return GeminiAPITestHelpers.response(
-                        url: url.absoluteString,
-                        status: 500,
-                        body: Data())
-                }
-                if url.path != "/v1internal:retrieveUserQuota" {
-                    return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-                }
-                return GeminiAPITestHelpers.response(
-                    url: url.absoluteString,
-                    status: 200,
-                    body: GeminiAPITestHelpers.sampleQuotaResponse())
-            default:
-                return GeminiAPITestHelpers.response(url: url.absoluteString, status: 404, body: Data())
-            }
-        }
-
-        let probe = GeminiStatusProbe(timeout: 1, homeDirectory: env.homeURL.path, dataLoader: dataLoader)
-        let snapshot = try await probe.fetch()
-        #expect(snapshot.accountPlan == nil)
+        #expect(snapshot.accountPlan == fixture.expected, "\(fixture.name)")
     }
 }

@@ -59,6 +59,7 @@ extension CostUsageScanner {
         fileManager: FileManager = .default) -> [URL]
     {
         let home = fileManager.homeDirectoryForCurrentUser
+        // Provider-specific by design: the Kimi CLI writes its session logs under these home directories.
         return [".kimi-code", ".kimi"].map {
             home.appendingPathComponent($0, isDirectory: true)
                 .appendingPathComponent("sessions", isDirectory: true)
@@ -75,6 +76,7 @@ extension CostUsageScanner {
         let candidates: [URL] = if let configURL {
             [configURL]
         } else {
+            // Provider-specific by design: the Kimi CLI keeps its config under these home directories.
             [".kimi-code", ".kimi"].map {
                 home.appendingPathComponent($0, isDirectory: true)
                     .appendingPathComponent("config.toml", isDirectory: false)

@@ -81,45 +81,47 @@ public enum CodexBarLog {
         guard !self.isBootstrapped else { return }
         self.currentLevel = config.level
 
-        let baseFactory: @Sendable (String) -> any LogHandler = { label in
-            switch config.destination {
-            case .stderr:
-                if config.json { return JSONStderrLogHandler(label: label) }
-                return StreamLogHandler.standardError(label: label)
-            case .discard:
-                return DiscardLogHandler()
-            case let .oslog(subsystem):
-                #if canImport(os)
-                return OSLogLogHandler(label: label, subsystem: subsystem)
-                #else
-                if config.json { return JSONStderrLogHandler(label: label) }
-                return StreamLogHandler.standardError(label: label)
-                #endif
-            }
-        }
-
         LoggingSystem.bootstrap { label in
-            let primary = baseFactory(label)
-            let fileHandler = FileLogHandler(label: label)
-            var handler = CompositeLogHandler(primary: primary, secondary: fileHandler)
-            handler.logLevel = .trace
-            return handler
+            self.makeHandler(label: label, config: config)
         }
-
         self.isBootstrapped = true
+    }
+
+    static func makeHandler(
+        label: String,
+        config: Configuration,
+        fileSink: FileLogSink = .shared) -> MultiplexLogHandler
+    {
+        let primary: any LogHandler
+        switch config.destination {
+        case .stderr:
+            primary = config.json ? JSONStderrLogHandler(label: label) : StreamLogHandler.standardError(label: label)
+        case .discard:
+            primary = SwiftLogNoOpLogHandler()
+        case let .oslog(subsystem):
+            #if canImport(os)
+            primary = OSLogLogHandler(label: label, subsystem: subsystem)
+            #else
+            primary = config.json ? JSONStderrLogHandler(label: label) : StreamLogHandler.standardError(label: label)
+            #endif
+        }
+        var handler = MultiplexLogHandler([primary, FileLogHandler(label: label, sink: fileSink)])
+        handler.logLevel = .trace
+        return handler
     }
 
     public static func logger(_ category: String) -> CodexBarLogger {
         let logger = Logger(label: "com.steipete.codexbar.\(category)")
-        return CodexBarLogger { level, message, metadata in
-            guard self.shouldLog(level) else { return }
+        return CodexBarLogger(isEnabled: { level in
+            self.shouldLog(level)
+        }, log: { level, message, metadata in
             let swiftLogLevel = level.asSwiftLogLevel
             let safeMessage = LogRedactor.redact(message)
             let meta = metadata?.reduce(into: Logger.Metadata()) { partial, entry in
                 partial[entry.key] = .string(LogRedactor.redact(entry.value))
             }
             logger.log(level: swiftLogLevel, "\(safeMessage)", metadata: meta)
-        }
+        })
     }
 
     public static func parseLevel(_ raw: String?) -> Level? {
@@ -157,50 +159,60 @@ public enum CodexBarLog {
     }
 }
 
-private struct DiscardLogHandler: LogHandler {
-    var metadata: Logger.Metadata = [:]
-    var logLevel: Logger.Level = .critical
-
-    subscript(metadataKey metadataKey: String) -> Logger.Metadata.Value? {
-        get { self.metadata[metadataKey] }
-        set { self.metadata[metadataKey] = newValue }
-    }
-
-    func log(event _: LogEvent) {}
-}
-
 public struct CodexBarLogger: Sendable {
+    private let isEnabled: @Sendable (CodexBarLog.Level) -> Bool
     private let logFn: @Sendable (CodexBarLog.Level, String, [String: String]?) -> Void
 
-    fileprivate init(_ logFn: @escaping @Sendable (CodexBarLog.Level, String, [String: String]?) -> Void) {
-        self.logFn = logFn
+    fileprivate init(
+        isEnabled: @escaping @Sendable (CodexBarLog.Level) -> Bool,
+        log: @escaping @Sendable (CodexBarLog.Level, String, [String: String]?) -> Void)
+    {
+        self.isEnabled = isEnabled
+        self.logFn = log
+    }
+
+    init(
+        minimumLevel: CodexBarLog.Level,
+        log: @escaping @Sendable (CodexBarLog.Level, String, [String: String]?) -> Void)
+    {
+        self.isEnabled = { level in level.rank >= minimumLevel.rank }
+        self.logFn = log
+    }
+
+    private func log(
+        _ level: CodexBarLog.Level,
+        _ message: @autoclosure () -> String,
+        metadata: [String: String]?)
+    {
+        guard self.isEnabled(level) else { return }
+        self.logFn(level, message(), metadata)
     }
 
     public func trace(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.trace, message(), metadata)
+        self.log(.trace, message(), metadata: metadata)
     }
 
     public func verbose(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.verbose, message(), metadata)
+        self.log(.verbose, message(), metadata: metadata)
     }
 
     public func debug(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.debug, message(), metadata)
+        self.log(.debug, message(), metadata: metadata)
     }
 
     public func info(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.info, message(), metadata)
+        self.log(.info, message(), metadata: metadata)
     }
 
     public func warning(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.warning, message(), metadata)
+        self.log(.warning, message(), metadata: metadata)
     }
 
     public func error(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.error, message(), metadata)
+        self.log(.error, message(), metadata: metadata)
     }
 
     public func critical(_ message: @autoclosure () -> String, metadata: [String: String]? = nil) {
-        self.logFn(.critical, message(), metadata)
+        self.log(.critical, message(), metadata: metadata)
     }
 }

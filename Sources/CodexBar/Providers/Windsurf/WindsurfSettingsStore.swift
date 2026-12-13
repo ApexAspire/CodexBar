@@ -22,22 +22,12 @@ extension SettingsStore {
 
     var windsurfCookieSource: ProviderCookieSource {
         get { self.resolvedCookieSource(provider: .windsurf, fallback: .auto) }
-        set {
-            self.updateProviderConfig(provider: .windsurf) { entry in
-                entry.cookieSource = newValue
-            }
-            self.logProviderModeChange(provider: .windsurf, field: "cookieSource", value: newValue.rawValue)
-        }
+        set { self.setCookieSource(newValue, provider: .windsurf) }
     }
 
     var windsurfCookieHeader: String {
-        get { self.configSnapshot.providerConfig(for: .windsurf)?.sanitizedCookieHeader ?? "" }
-        set {
-            self.updateProviderConfig(provider: .windsurf) { entry in
-                entry.cookieHeader = self.normalizedConfigValue(newValue)
-            }
-            self.logSecretUpdate(provider: .windsurf, field: "cookieHeader", value: newValue)
-        }
+        get { self[providerConfig: .windsurf, field: .cookieHeader] }
+        set { self[providerConfig: .windsurf, field: .cookieHeader] = newValue }
     }
 }
 
@@ -45,49 +35,26 @@ extension SettingsStore {
     func windsurfSettingsSnapshot(
         tokenOverride: TokenAccountOverride?) -> ProviderSettingsSnapshot.WindsurfProviderSettings
     {
-        ProviderSettingsSnapshot.WindsurfProviderSettings(
+        let cookieSettings: ProviderSettingsSnapshot.CookieProviderSettings = self.resolvedCookieSettings(
+            provider: .windsurf,
+            configuredSource: self.windsurfCookieSource,
+            configuredHeader: self.windsurfCookieHeader,
+            tokenOverride: tokenOverride)
+        return ProviderSettingsSnapshot.WindsurfProviderSettings(
             usageDataSource: self.windsurfUsageDataSource,
-            cookieSource: self.windsurfSnapshotCookieSource(tokenOverride: tokenOverride),
-            manualCookieHeader: self.windsurfSnapshotCookieHeader(tokenOverride: tokenOverride))
+            cookieSource: cookieSettings.cookieSource,
+            manualCookieHeader: cookieSettings.manualCookieHeader)
     }
 
     private static func windsurfUsageDataSource(from source: ProviderSourceMode?) -> WindsurfUsageDataSource {
         guard let source else { return .auto }
         switch source {
-        case .auto, .oauth, .api:
+        case .auto, .oauth, .api, .statusline:
             return .auto
         case .web:
             return .web
         case .cli:
             return .cli
         }
-    }
-
-    private func windsurfSnapshotCookieHeader(tokenOverride: TokenAccountOverride?) -> String {
-        let fallback = self.windsurfCookieHeader
-        guard let support = TokenAccountSupportCatalog.support(for: .windsurf),
-              case .cookieHeader = support.injection
-        else {
-            return fallback
-        }
-        guard let account = ProviderTokenAccountSelection.selectedAccount(
-            provider: .windsurf,
-            settings: self,
-            override: tokenOverride)
-        else {
-            return fallback
-        }
-        return TokenAccountSupportCatalog.normalizedCookieHeader(account.token, support: support)
-    }
-
-    private func windsurfSnapshotCookieSource(tokenOverride: TokenAccountOverride?) -> ProviderCookieSource {
-        let fallback = self.windsurfCookieSource
-        guard let support = TokenAccountSupportCatalog.support(for: .windsurf),
-              support.requiresManualCookieSource
-        else {
-            return fallback
-        }
-        if self.tokenAccounts(for: .windsurf).isEmpty { return fallback }
-        return .manual
     }
 }

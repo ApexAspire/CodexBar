@@ -6,15 +6,11 @@ struct CodexProviderSettingsBuilderTests {
     @Test
     func `builder keeps managed store unreadable fail closed when selection resolves back to live system`() {
         let selectedManagedID = UUID()
-        let snapshot = CodexAccountReconciliationSnapshot(
-            storedAccounts: [],
-            activeStoredAccount: nil,
-            liveSystemAccount: ObservedSystemCodexAccount(
+        let snapshot = CodexAccountTestFixtures.reconciliation(
+            liveSystemAccount: CodexAccountTestFixtures.live(
                 email: "live@example.com",
                 codexHomePath: "/tmp/live",
-                observedAt: Date(),
                 identity: .providerAccount(id: "acct-live")),
-            matchingStoredAccountForLiveSystemAccount: nil,
             activeSource: .managedAccount(id: selectedManagedID),
             hasUnreadableAddedAccountStore: true)
 
@@ -32,20 +28,13 @@ struct CodexProviderSettingsBuilderTests {
     @Test
     func `builder marks missing selected managed account as unavailable`() {
         let selectedManagedID = UUID()
-        let otherStoredAccount = ManagedCodexAccount(
-            id: UUID(),
+        let otherStoredAccount = CodexAccountTestFixtures.managed(
             email: "other@example.com",
             managedHomePath: "/tmp/other",
-            createdAt: 1,
-            updatedAt: 2,
             lastAuthenticatedAt: 3)
-        let snapshot = CodexAccountReconciliationSnapshot(
+        let snapshot = CodexAccountTestFixtures.reconciliation(
             storedAccounts: [otherStoredAccount],
-            activeStoredAccount: nil,
-            liveSystemAccount: nil,
-            matchingStoredAccountForLiveSystemAccount: nil,
-            activeSource: .managedAccount(id: selectedManagedID),
-            hasUnreadableAddedAccountStore: false)
+            activeSource: .managedAccount(id: selectedManagedID))
 
         let settings = CodexProviderSettingsBuilder.make(input: CodexProviderSettingsBuilderInput(
             usageDataSource: .auto,
@@ -61,24 +50,17 @@ struct CodexProviderSettingsBuilderTests {
     @Test
     func `builder keeps missing managed target fail closed when selection resolves back to live system`() {
         let selectedManagedID = UUID()
-        let otherStoredAccount = ManagedCodexAccount(
-            id: UUID(),
+        let otherStoredAccount = CodexAccountTestFixtures.managed(
             email: "other@example.com",
             managedHomePath: "/tmp/other",
-            createdAt: 1,
-            updatedAt: 2,
             lastAuthenticatedAt: 3)
-        let snapshot = CodexAccountReconciliationSnapshot(
+        let snapshot = CodexAccountTestFixtures.reconciliation(
             storedAccounts: [otherStoredAccount],
-            activeStoredAccount: nil,
-            liveSystemAccount: ObservedSystemCodexAccount(
+            liveSystemAccount: CodexAccountTestFixtures.live(
                 email: "live@example.com",
                 codexHomePath: "/tmp/live",
-                observedAt: Date(),
                 identity: .providerAccount(id: "acct-live")),
-            matchingStoredAccountForLiveSystemAccount: nil,
-            activeSource: .managedAccount(id: selectedManagedID),
-            hasUnreadableAddedAccountStore: false)
+            activeSource: .managedAccount(id: selectedManagedID))
 
         let settings = CodexProviderSettingsBuilder.make(input: CodexProviderSettingsBuilderInput(
             usageDataSource: .auto,
@@ -92,26 +74,39 @@ struct CodexProviderSettingsBuilderTests {
     }
 
     @Test
+    func `builder marks profile without observed account as unavailable`() {
+        let profilePath = "/tmp/codex-profile-missing-auth"
+        let snapshot = CodexAccountTestFixtures.reconciliation(
+            profileHomeAccounts: [],
+            profileHomePaths: [profilePath],
+            activeSource: .profileHome(path: profilePath))
+
+        let settings = CodexProviderSettingsBuilder.make(input: CodexProviderSettingsBuilderInput(
+            usageDataSource: .auto,
+            cookieSource: .auto,
+            manualCookieHeader: nil,
+            reconciliationSnapshot: snapshot,
+            resolvedActiveSource: CodexActiveSourceResolver.resolve(from: snapshot)))
+
+        #expect(settings.profileAccountTargetUnavailable)
+        #expect(settings.openAIWebCacheScope == .profileHome(profilePath))
+    }
+
+    @Test
     func `known owner catalog includes runtime managed and live identities`() {
-        let storedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let storedAccount = CodexAccountTestFixtures.managed(
             email: "managed@example.com",
             managedHomePath: "/tmp/managed",
-            createdAt: 1,
-            updatedAt: 2,
             lastAuthenticatedAt: 3)
-        let liveSystemAccount = ObservedSystemCodexAccount(
+        let liveSystemAccount = CodexAccountTestFixtures.live(
             email: "live@example.com",
             codexHomePath: "/tmp/live",
-            observedAt: Date(),
             identity: .providerAccount(id: "acct-live"))
-        let snapshot = CodexAccountReconciliationSnapshot(
+        let snapshot = CodexAccountTestFixtures.reconciliation(
             storedAccounts: [storedAccount],
             activeStoredAccount: storedAccount,
             liveSystemAccount: liveSystemAccount,
-            matchingStoredAccountForLiveSystemAccount: nil,
             activeSource: .managedAccount(id: storedAccount.id),
-            hasUnreadableAddedAccountStore: false,
             storedAccountRuntimeIdentities: [storedAccount.id: .providerAccount(id: "acct-managed")],
             storedAccountRuntimeEmails: [storedAccount.id: "managed-runtime@example.com"])
 
@@ -124,5 +119,46 @@ struct CodexProviderSettingsBuilderTests {
         #expect(candidates.contains(CodexDashboardKnownOwnerCandidate(
             identity: .providerAccount(id: "acct-live"),
             normalizedEmail: "live@example.com")))
+    }
+
+    @Test
+    func `builder preserves same email profile owners and scopes web cache`() {
+        let profileA = CodexAccountTestFixtures.live(
+            email: "shared@example.com",
+            codexHomePath: "/tmp/codex-profile-a",
+            identity: .emailOnly(normalizedEmail: "shared@example.com"))
+        let profileB = CodexAccountTestFixtures.live(
+            email: "shared@example.com",
+            codexHomePath: "/tmp/codex-profile-b",
+            identity: .emailOnly(normalizedEmail: "shared@example.com"))
+        let snapshot = CodexAccountTestFixtures.reconciliation(
+            profileHomeAccounts: [profileA, profileB],
+            activeSource: .profileHome(path: profileA.codexHomePath))
+
+        let settings = CodexProviderSettingsBuilder.make(input: CodexProviderSettingsBuilderInput(
+            usageDataSource: .auto,
+            cookieSource: .auto,
+            manualCookieHeader: nil,
+            reconciliationSnapshot: snapshot,
+            resolvedActiveSource: CodexActiveSourceResolver.resolve(from: snapshot)))
+
+        #expect(settings.openAIWebCacheScope == .profileHome(profileA.codexHomePath))
+        #expect(!settings.profileAccountTargetUnavailable)
+        #expect(settings.dashboardAuthorityKnownOwners.count == 2)
+        #expect(Set(settings.dashboardAuthorityKnownOwners.map(\.sourceIsolationIdentifier)).count == 2)
+
+        let decision = CodexDashboardAuthority.evaluate(CodexDashboardAuthorityInput(
+            sourceKind: .liveWeb,
+            proof: CodexDashboardOwnershipProofContext(
+                currentIdentity: .emailOnly(normalizedEmail: "shared@example.com"),
+                expectedScopedEmail: "shared@example.com",
+                trustedCurrentUsageEmail: nil,
+                dashboardSignedInEmail: "shared@example.com",
+                knownOwners: settings.dashboardAuthorityKnownOwners),
+            routing: CodexDashboardRoutingHints(
+                targetEmail: "shared@example.com",
+                lastKnownDashboardRoutingEmail: nil)))
+        #expect(decision.disposition == .displayOnly)
+        #expect(decision.reason == .sameEmailAmbiguity(email: "shared@example.com"))
     }
 }

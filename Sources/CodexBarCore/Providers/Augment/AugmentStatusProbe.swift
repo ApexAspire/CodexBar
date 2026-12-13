@@ -40,26 +40,6 @@ public enum AugmentCookieImporter {
         public var cookieHeader: String {
             self.cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
         }
-
-        /// Returns cookie header filtered for a specific target URL
-        public func cookieHeader(for url: URL) -> String {
-            guard let host = url.host else { return "" }
-
-            let matchingCookies = self.cookies.filter { cookie in
-                let domain = cookie.domain
-
-                // Handle wildcard domains (e.g., ".augmentcode.com")
-                if domain.hasPrefix(".") {
-                    let baseDomain = String(domain.dropFirst())
-                    return host == baseDomain || host.hasSuffix(".\(baseDomain)")
-                }
-
-                // Exact match or subdomain match
-                return host == domain || host.hasSuffix(".\(domain)")
-            }
-
-            return matchingCookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        }
     }
 
     /// Attempts to import Augment cookies using the standard browser import order.
@@ -103,16 +83,6 @@ public enum AugmentCookieImporter {
         }
 
         throw AugmentStatusProbeError.noSessionCookie
-    }
-
-    /// Check if Augment session cookies are available
-    public static func hasSession(logger: ((String) -> Void)? = nil) -> Bool {
-        do {
-            let session = try self.importSession(logger: logger)
-            return !session.cookies.isEmpty
-        } catch {
-            return false
-        }
     }
 }
 
@@ -269,19 +239,18 @@ public actor AugmentSessionStore {
     private var hasLoadedFromDisk = false
     private let fileURL: URL
 
-    private init() {
-        let fm = FileManager.default
-        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fm.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("CodexBar", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.fileURL = dir.appendingPathComponent("augment-session.json")
+    init(fileURL: URL? = nil) {
+        self.fileURL = fileURL ?? ProviderSessionStoreFile.url(for: "augment-session.json")
+        guard fileURL == nil else { return }
+        try? FileManager.default.createDirectory(
+            at: self.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         // Load saved cookies on init
         Task { await self.loadFromDiskIfNeeded() }
     }
 
     public func setCookies(_ cookies: [HTTPCookie]) {
+        guard !Task.isCancelled else { return }
         self.hasLoadedFromDisk = true
         self.sessionCookies = cookies
         self.saveToDisk()
@@ -298,58 +267,23 @@ public actor AugmentSessionStore {
         try? FileManager.default.removeItem(at: self.fileURL)
     }
 
-    public func hasValidSession() -> Bool {
-        self.loadFromDiskIfNeeded()
-        return !self.sessionCookies.isEmpty
-    }
-
-    #if DEBUG
-    func resetForTesting(clearDisk: Bool = true) {
-        self.hasLoadedFromDisk = false
-        self.sessionCookies = []
-        if clearDisk {
-            try? FileManager.default.removeItem(at: self.fileURL)
-        }
-    }
-    #endif
-
     private func loadFromDiskIfNeeded() {
         guard !self.hasLoadedFromDisk else { return }
         self.hasLoadedFromDisk = true
+        CredentialFileWriter.repairPermissions(at: self.fileURL)
         self.loadFromDisk()
     }
 
     private func saveToDisk() {
         // Convert cookie properties to JSON-serializable format
         // Date values must be converted to TimeInterval (Double)
-        let cookieData = self.sessionCookies.compactMap { cookie -> [String: Any]? in
-            guard let props = cookie.properties else { return nil }
-            var serializable: [String: Any] = [:]
-            for (key, value) in props {
-                let keyString = key.rawValue
-                if let date = value as? Date {
-                    // Convert Date to TimeInterval for JSON compatibility
-                    serializable[keyString] = date.timeIntervalSince1970
-                    serializable[keyString + "_isDate"] = true
-                } else if let url = value as? URL {
-                    serializable[keyString] = url.absoluteString
-                    serializable[keyString + "_isURL"] = true
-                } else if JSONSerialization.isValidJSONObject([value]) ||
-                    value is String ||
-                    value is Bool ||
-                    value is NSNumber
-                {
-                    serializable[keyString] = value
-                }
-            }
-            return serializable
-        }
+        let cookieData = CookiePropertyJSON.encode(self.sessionCookies)
         guard !cookieData.isEmpty,
               let data = try? JSONSerialization.data(withJSONObject: cookieData, options: [.prettyPrinted])
         else {
             return
         }
-        try? data.write(to: self.fileURL)
+        try? CredentialFileWriter.writePrivate(data, to: self.fileURL)
     }
 
     private func loadFromDisk() {
@@ -357,28 +291,7 @@ public actor AugmentSessionStore {
               let cookieArray = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         else { return }
 
-        self.sessionCookies = cookieArray.compactMap { props in
-            // Convert back to HTTPCookiePropertyKey dictionary
-            var cookieProps: [HTTPCookiePropertyKey: Any] = [:]
-            for (key, value) in props {
-                // Skip marker keys
-                if key.hasSuffix("_isDate") || key.hasSuffix("_isURL") { continue }
-
-                let propKey = HTTPCookiePropertyKey(key)
-
-                // Check if this was a Date
-                if props[key + "_isDate"] as? Bool == true, let interval = value as? TimeInterval {
-                    cookieProps[propKey] = Date(timeIntervalSince1970: interval)
-                }
-                // Check if this was a URL
-                else if props[key + "_isURL"] as? Bool == true, let urlString = value as? String {
-                    cookieProps[propKey] = URL(string: urlString)
-                } else {
-                    cookieProps[propKey] = value
-                }
-            }
-            return HTTPCookie(properties: cookieProps)
-        }
+        self.sessionCookies = CookiePropertyJSON.decode(cookieArray)
     }
 }
 
@@ -391,11 +304,6 @@ public struct AugmentStatusProbe: Sendable {
     public init(baseURL: URL = URL(string: "https://app.augmentcode.com")!, timeout: TimeInterval = 15.0) {
         self.baseURL = baseURL
         self.timeout = timeout
-    }
-
-    /// Fetch Augment usage with manual cookie header (for debugging).
-    public func fetchWithManualCookies(_ cookieHeader: String) async throws -> AugmentStatusSnapshot {
-        try await self.fetchWithCookieHeader(cookieHeader)
     }
 
     /// Fetch Augment usage using browser cookies with fallback to stored session.
@@ -642,7 +550,9 @@ public struct AugmentStatusProbe: Sendable {
     @MainActor private static var recentDumps: [String] = []
 
     @MainActor private static func recordDump(_ text: String) {
-        if self.recentDumps.count >= 5 { self.recentDumps.removeFirst() }
+        if self.recentDumps.count >= 5 {
+            self.recentDumps.removeFirst()
+        }
         self.recentDumps.append(text)
     }
 

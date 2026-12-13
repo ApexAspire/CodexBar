@@ -21,7 +21,8 @@ Usage source picker:
 
 ### Web API fetch order
 1) **Manual session bundle** (when Cookie source = Manual).
-2) **Browser localStorage import** — extracts the active `devin_*` session values from Chromium browsers.
+2) **Browser localStorage import** — extracts complete `devin_*` session bundles from Chromium browsers, checking
+   `app.devin.ai` before the legacy `windsurf.com` origin.
 
 ### Local SQLite cache
 - File: `~/Library/Application Support/Windsurf/User/globalStorage/state.vscdb`.
@@ -84,6 +85,10 @@ Preferences → Providers → Windsurf → Cookie source:
 5. Copy the JSON output.
 6. In CodexBar: Providers → Windsurf → Cookie source → Manual → paste the JSON bundle.
 
+For the CLI, pass the same bundle as compact, single-line JSON to
+`codexbar config set-cookie --provider windsurf --stdin`. It is stored in the existing `cookieHeader` field
+with `cookieSource` set to `manual`, and the CLI passes it to the same session-bundle parser.
+
 ## Authentication flow (Automatic mode)
 
 ```text
@@ -97,9 +102,13 @@ UsageSnapshot (daily/weekly quota %)
 
 ## Browser session extraction
 
-- **Browsers scanned**: Chrome, Edge, Brave, Arc, Vivaldi, Chromium, and compatible Chromium forks.
+- **Browsers scanned**: Chrome first, then the shared Chromium browser catalog, including Edge, Brave, Arc, Vivaldi,
+  Dia, ChatGPT Atlas, Chromium, Helium, Yandex, Comet, and supported preview channels. Browsers without profile data
+  are skipped; Safari and Firefox localStorage are not supported.
 - **Local storage path**: `~/Library/Application Support/<Browser>/<Profile>/Local Storage/leveldb/`
-- **Origin**: `https://windsurf.com`
+- **Origins**: `https://app.devin.ai`, then legacy `https://windsurf.com`
+- Values from different structured origins are never combined. A partial app-origin bundle cannot contaminate a
+  complete legacy-origin fallback.
 - **Required keys**:
   - `devin_session_token`
   - `devin_auth1_token`
@@ -136,14 +145,16 @@ UsageSnapshot (daily/weekly quota %)
 - Web secondary: weekly usage percent (`100 - weekly_quota_remaining_percent`).
 - Local primary: daily quota percent when present; otherwise message usage (`usedMessages/messages`).
 - Local secondary: weekly quota percent when present; otherwise flow-action usage (`usedFlowActions/flowActions`).
-- Reset: daily/weekly reset timestamps (Unix seconds), when available.
+- Reset: daily/weekly reset timestamps (Unix seconds), when available. A positive reset timestamp preserves an
+  exhausted window when protobuf omits its zero remaining percentage. Neither field means the window is absent.
 - Plan: `plan_status.plan_info.plan_name`.
 - Expiry: `plan_status.plan_end`.
 
 ## Troubleshooting
 
 ### "No Windsurf web session found in Chromium localStorage"
-- Sign in to [windsurf.com](https://windsurf.com) in Chrome, Edge, or another Chromium browser.
+- Sign in to [app.devin.ai](https://app.devin.ai) or [windsurf.com](https://windsurf.com) in Chrome, Edge, or another
+  Chromium browser.
 - Grant Full Disk Access to CodexBar (System Settings → Privacy & Security → Full Disk Access).
 - Try Manual mode and paste the JSON session bundle directly.
 

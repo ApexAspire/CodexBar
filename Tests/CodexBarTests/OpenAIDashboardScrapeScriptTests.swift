@@ -8,6 +8,13 @@ import WebKit
 @Suite(.serialized)
 struct OpenAIDashboardScrapeScriptTests {
     @Test
+    func `readiness probe avoids whole document rendered text extraction`() {
+        #expect(!openAIDashboardReadinessScript.contains("document.body"))
+        #expect(!openAIDashboardReadinessScript.contains("innerText"))
+        #expect(openAIDashboardReadinessScript.contains("textContent"))
+    }
+
+    @Test
     func `scraper returns structured account fields without full html`() async throws {
         if Self.shouldSkipOnCI() { return }
 
@@ -21,7 +28,7 @@ struct OpenAIDashboardScrapeScriptTests {
         #expect(dict["bodyHTML"] == nil)
         #expect(dict["signedInEmail"] as? String == "user@example.com")
         #expect(dict["authStatus"] as? String == "logged_in")
-        #expect(dict["accountPlan"] as? String == "Pro 5x")
+        #expect(dict["accountPlan"] as? String == "Pro Lite")
     }
 
     @Test

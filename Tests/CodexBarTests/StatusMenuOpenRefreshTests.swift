@@ -69,7 +69,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -136,7 +136,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -193,7 +193,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -238,7 +238,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -292,7 +292,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -341,7 +341,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -379,7 +379,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -423,7 +423,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -465,7 +465,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -506,7 +506,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -627,7 +627,7 @@ extension StatusMenuTests {
     }
 
     @Test
-    func `explicit refresh keeps stale parent deferred after hosted submenu closes`() async {
+    func `explicit refresh rebuilds stale parent after hosted submenu closes`() async {
         self.disableMenuCardsForTesting()
         let settings = self.makeSettings()
         settings.statusChecksEnabled = false
@@ -670,6 +670,56 @@ extension StatusMenuTests {
         #expect(controller.menuVersions[menuKey] == openedVersion)
 
         controller.menuDidClose(submenu)
+        for _ in 0..<20 where rebuildCount == 0 {
+            await Task.yield()
+        }
+
+        #expect(controller.openMenus[submenuKey] == nil)
+        #expect(rebuildCount == 1)
+        #expect(controller.menuVersions[menuKey] == controller.menuContentVersion)
+        #expect(!controller.parentMenuRebuildsDeferredDuringTracking.contains(menuKey))
+    }
+
+    @Test
+    func `hosted submenu close waits for active refresh before rebuilding parent`() async {
+        self.disableMenuCardsForTesting()
+        let settings = self.makeSettings()
+        settings.statusChecksEnabled = false
+        settings.refreshFrequency = .manual
+        settings.mergeIcons = false
+
+        let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
+        let controller = StatusItemController(
+            store: store,
+            settings: settings,
+            account: UsageFetcher().loadAccountInfo(),
+            updater: DisabledUpdaterController(),
+            preferencesSelection: PreferencesSelection(),
+            statusBar: self.makeStatusBarForTesting())
+        defer { controller.releaseStatusItemsForTesting() }
+
+        let menu = controller.makeMenu()
+        controller.menuWillOpen(menu)
+        let menuKey = ObjectIdentifier(menu)
+        controller.openMenus[menuKey] = menu
+
+        let submenu = controller.makeHostedSubviewPlaceholderMenu(
+            chartID: StatusItemController.usageBreakdownChartID,
+            provider: .codex)
+        let submenuKey = ObjectIdentifier(submenu)
+        controller.openMenus[submenuKey] = submenu
+        controller.menuRefreshEnabledOverrideForTesting = true
+
+        let openedVersion = controller.menuVersions[menuKey]
+        var rebuildCount = 0
+        controller._test_openMenuRebuildObserver = { _ in
+            rebuildCount += 1
+        }
+        defer { controller._test_openMenuRebuildObserver = nil }
+
+        store.isRefreshing = true
+        controller.refreshOpenMenusAfterExplicitStoreAction()
+        controller.menuDidClose(submenu)
         for _ in 0..<20 {
             await Task.yield()
         }
@@ -677,7 +727,19 @@ extension StatusMenuTests {
         #expect(controller.openMenus[submenuKey] == nil)
         #expect(rebuildCount == 0)
         #expect(controller.menuVersions[menuKey] == openedVersion)
-        #expect(controller.parentMenuRebuildsDeferredDuringTracking.contains(menuKey))
+        #expect(controller.parentMenuRebuildPendingAfterHostedSubviewClose)
+
+        store.isRefreshing = false
+        controller.handleObservedStoreMenuChange()
+        let rebuildDeadline = ContinuousClock.now + .seconds(2)
+        while rebuildCount == 0, ContinuousClock.now < rebuildDeadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+
+        #expect(rebuildCount == 1)
+        #expect(controller.menuVersions[menuKey] == controller.menuContentVersion)
+        #expect(!controller.parentMenuRebuildPendingAfterHostedSubviewClose)
+        #expect(!controller.parentMenuRebuildsDeferredDuringTracking.contains(menuKey))
     }
 
     @Test
@@ -710,21 +772,22 @@ extension StatusMenuTests {
         controller.openMenus[submenuKey] = submenu
         controller.menuRefreshEnabledOverrideForTesting = true
 
-        var rebuildCount = 0
-        controller._test_openMenuRebuildObserver = { _ in
-            rebuildCount += 1
+        var rootRebuildCount = 0
+        controller._test_openMenuRebuildObserver = { rebuiltMenu in
+            guard rebuiltMenu === menu else { return }
+            rootRebuildCount += 1
         }
         defer { controller._test_openMenuRebuildObserver = nil }
 
         controller.deferSwitcherMenuRebuildIfStillVisible(menu, provider: .codex)
         controller.refreshOpenMenuIfStillVisible(menu, provider: .codex)
 
-        for _ in 0..<20 where rebuildCount == 0 {
+        for _ in 0..<20 where rootRebuildCount == 0 {
             await Task.yield()
         }
 
         #expect(controller.openMenus[submenuKey] == nil)
-        #expect(rebuildCount == 1)
+        #expect(rootRebuildCount == 1)
         #expect(controller.menuVersions[menuKey] == controller.menuContentVersion)
     }
 
@@ -816,7 +879,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store.openAIDashboard = nil
@@ -862,9 +925,11 @@ extension StatusMenuTests {
         #expect(await blocker.startedCount() == 1)
         #expect(refreshInteractions == [.background])
 
+        let dashboardTask = store.openAIDashboardRefreshTask
         await blocker.resumeNext(with: .success(self.makeOpenAIDashboard(
             dailyBreakdown: [],
             updatedAt: Date())))
+        await dashboardTask?.value
     }
 
     @Test
@@ -877,7 +942,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store.openAIDashboard = nil
@@ -913,9 +978,11 @@ extension StatusMenuTests {
         await blocker.waitUntilStarted(count: 1)
         #expect(await blocker.startedCount() == 1)
 
+        let dashboardTask = store.openAIDashboardRefreshTask
         await blocker.resumeNext(with: .success(self.makeOpenAIDashboard(
             dailyBreakdown: [],
             updatedAt: Date())))
+        await dashboardTask?.value
     }
 
     @Test
@@ -928,7 +995,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store.openAIDashboard = nil
@@ -963,9 +1030,11 @@ extension StatusMenuTests {
         await blocker.waitUntilStarted(count: 1)
         #expect(await blocker.startedCount() == 1)
 
+        let dashboardTask = store.openAIDashboardRefreshTask
         await blocker.resumeNext(with: .success(self.makeOpenAIDashboard(
             dailyBreakdown: [],
             updatedAt: Date())))
+        await dashboardTask?.value
     }
 
     @Test
@@ -978,7 +1047,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store._setSnapshotForTesting(nil, provider: .codex)
@@ -1020,9 +1089,11 @@ extension StatusMenuTests {
         await dashboardBlocker.waitUntilStarted(count: 1)
         #expect(await dashboardBlocker.startedCount() == 1)
 
+        let dashboardTask = store.openAIDashboardRefreshTask
         await dashboardBlocker.resumeNext(with: .success(self.makeOpenAIDashboard(
             dailyBreakdown: [],
             updatedAt: Date())))
+        await dashboardTask?.value
     }
 
     @Test
@@ -1035,7 +1106,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store._setSnapshotForTesting(nil, provider: .codex)
@@ -1082,9 +1153,11 @@ extension StatusMenuTests {
         await dashboardBlocker.waitUntilStarted(count: 1)
         #expect(await dashboardBlocker.startedCount() == 1)
 
+        let dashboardTask = store.openAIDashboardRefreshTask
         await dashboardBlocker.resumeNext(with: .success(self.makeOpenAIDashboard(
             dailyBreakdown: [],
             updatedAt: Date())))
+        await dashboardTask?.value
     }
 
     @Test
@@ -1097,7 +1170,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store.openAIDashboard = self.makeOpenAIDashboard(dailyBreakdown: [], updatedAt: Date())
@@ -1135,11 +1208,13 @@ extension StatusMenuTests {
         await blocker.waitUntilStarted(count: 1)
         #expect(await blocker.startedCount() == 1)
 
+        let dashboardTask = store.openAIDashboardRefreshTask
         await blocker.resumeNext(with: .success(self.makeOpenAIDashboard(
             dailyBreakdown: [
                 OpenAIDashboardDailyBreakdown(day: "2026-05-24", services: [], totalCreditsUsed: 12),
             ],
             updatedAt: Date())))
+        await dashboardTask?.value
     }
 
     @Test
@@ -1152,7 +1227,7 @@ extension StatusMenuTests {
         settings.openAIWebAccessEnabled = true
         settings.openAIWebBatterySaverEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let now = Date()
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
@@ -1194,7 +1269,7 @@ extension StatusMenuTests {
         settings.refreshFrequency = .manual
         settings.mergeIcons = false
         settings.showOptionalCreditsAndExtraUsage = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let now = Date()
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: true)
@@ -1246,7 +1321,7 @@ extension StatusMenuTests {
         settings.refreshFrequency = .manual
         settings.mergeIcons = false
         settings.showOptionalCreditsAndExtraUsage = true
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let now = Date(timeIntervalSince1970: 100)
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: true)
@@ -1300,7 +1375,8 @@ extension StatusMenuTests {
         settings.refreshFrequency = .manual
         settings.mergeIcons = false
         settings.costUsageEnabled = true
-        self.enableOnlyCodex(settings)
+        settings.costSummaryDisplayStyle = .both
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -1343,7 +1419,8 @@ extension StatusMenuTests {
         settings.refreshFrequency = .manual
         settings.mergeIcons = false
         settings.costUsageEnabled = true
-        self.enableOnlyCodex(settings)
+        settings.costSummaryDisplayStyle = .both
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         store._setTokenSnapshotForTesting(
@@ -1399,7 +1476,7 @@ extension StatusMenuTests {
         settings.statusChecksEnabled = false
         settings.refreshFrequency = .manual
         settings.mergeIcons = false
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
         let controller = StatusItemController(
@@ -1446,7 +1523,7 @@ extension StatusMenuTests {
         settings.mergeIcons = false
         settings.openAIWebAccessEnabled = true
         settings.codexCookieSource = .auto
-        self.enableOnlyCodex(settings)
+        enableTestProviders([.codex], settings: settings)
 
         let now = Date()
         let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
@@ -1482,14 +1559,6 @@ extension StatusMenuTests {
         #expect(controller.menuVersions[key] == openedVersion)
 
         await self.closeMenuAndWaitUntilFresh(controller, menu: menu, key: key)
-    }
-
-    private func enableOnlyCodex(_ settings: SettingsStore) {
-        let registry = ProviderRegistry.shared
-        for provider in UsageProvider.allCases {
-            guard let metadata = registry.metadata[provider] else { continue }
-            settings.setProviderEnabled(provider: provider, metadata: metadata, enabled: provider == .codex)
-        }
     }
 
     private func menuItem(in menu: NSMenu, id: String) -> NSMenuItem? {
@@ -1611,6 +1680,36 @@ extension StatusMenuTests {
                 accountEmail: "codex@example.com",
                 accountOrganization: nil,
                 loginMethod: "Plus Plan"))
+    }
+
+    /// The recent-interaction signal that `AdaptiveRefreshPolicy` reads has exactly one production
+    /// entry point: `StatusItemController.menuWillOpen(_:)` calling `store.noteMenuOpened()`. Every
+    /// other adaptive-refresh test drives `UsageStore` directly, so none of them would catch that
+    /// wiring line being deleted — this test drives the real menu-open path instead.
+    @Test
+    func `menuWillOpen records the menu-open signal on the store`() {
+        self.disableMenuCardsForTesting()
+        let settings = self.makeSettings()
+        settings.statusChecksEnabled = false
+        settings.refreshFrequency = .manual
+        settings.mergeIcons = false
+
+        let store = self.makeCodexStore(settings: settings, dashboardAuthorized: false)
+        #expect(store.lastMenuOpenAt == nil)
+
+        let controller = StatusItemController(
+            store: store,
+            settings: settings,
+            account: UsageFetcher().loadAccountInfo(),
+            updater: DisabledUpdaterController(),
+            preferencesSelection: PreferencesSelection(),
+            statusBar: self.makeStatusBarForTesting())
+        defer { controller.releaseStatusItemsForTesting() }
+
+        let menu = controller.makeMenu()
+        controller.menuWillOpen(menu)
+
+        #expect(store.lastMenuOpenAt != nil)
     }
 }
 

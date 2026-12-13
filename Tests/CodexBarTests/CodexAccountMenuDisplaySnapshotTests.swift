@@ -29,16 +29,8 @@ struct CodexAccountMenuDisplaySnapshotTests {
     }
 
     private func liveSnapshot(email: String) -> CodexAccountReconciliationSnapshot {
-        CodexAccountReconciliationSnapshot(
-            storedAccounts: [],
-            activeStoredAccount: nil,
-            liveSystemAccount: ObservedSystemCodexAccount(
-                email: email,
-                codexHomePath: "/tmp/\(email)",
-                observedAt: Date()),
-            matchingStoredAccountForLiveSystemAccount: nil,
-            activeSource: .liveSystem,
-            hasUnreadableAddedAccountStore: false)
+        CodexAccountTestFixtures.reconciliation(
+            liveSystemAccount: CodexAccountTestFixtures.live(email: email, codexHomePath: "/tmp/\(email)"))
     }
 
     private func cachedProjection(
@@ -78,20 +70,16 @@ struct CodexAccountMenuDisplaySnapshotTests {
         settings.cachedCodexAccountMenuProjection = self.cachedProjection(snapshot: activeSnapshot)
 
         let otherID = UUID()
-        let otherAccount = ManagedCodexAccount(
+        let otherAccount = CodexAccountTestFixtures.managed(
             id: otherID,
             email: "other@example.com",
             managedHomePath: "/tmp/other",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let overrideSnapshot = CodexAccountReconciliationSnapshot(
+        let overrideSnapshot = CodexAccountTestFixtures.reconciliation(
             storedAccounts: [otherAccount],
             activeStoredAccount: otherAccount,
-            liveSystemAccount: nil,
-            matchingStoredAccountForLiveSystemAccount: nil,
-            activeSource: .managedAccount(id: otherID),
-            hasUnreadableAddedAccountStore: false)
+            activeSource: .managedAccount(id: otherID))
         settings._test_codexAccountSnapshotLoader = { _ in overrideSnapshot }
         defer { settings._test_codexAccountSnapshotLoader = nil }
 
@@ -108,20 +96,14 @@ struct CodexAccountMenuDisplaySnapshotTests {
         let activeSnapshot = self.liveSnapshot(email: "active@example.com")
         settings.cachedCodexAccountMenuProjection = self.cachedProjection(snapshot: activeSnapshot, loadedAt: Date())
 
-        let addedAccount = ManagedCodexAccount(
-            id: UUID(),
+        let addedAccount = CodexAccountTestFixtures.managed(
             email: "added@example.com",
             managedHomePath: "/tmp/added",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let refreshedSnapshot = CodexAccountReconciliationSnapshot(
+        let refreshedSnapshot = CodexAccountTestFixtures.reconciliation(
             storedAccounts: [addedAccount],
-            activeStoredAccount: nil,
-            liveSystemAccount: activeSnapshot.liveSystemAccount,
-            matchingStoredAccountForLiveSystemAccount: nil,
-            activeSource: .liveSystem,
-            hasUnreadableAddedAccountStore: false)
+            liveSystemAccount: activeSnapshot.liveSystemAccount)
         settings._test_codexAccountSnapshotLoader = { _ in refreshedSnapshot }
         defer { settings._test_codexAccountSnapshotLoader = nil }
 
@@ -131,6 +113,78 @@ struct CodexAccountMenuDisplaySnapshotTests {
             settings.codexVisibleAccountProjectionForMenuDisplay?.visibleAccounts.contains {
                 $0.email == "added@example.com"
             } == true)
+    }
+
+    @Test
+    func `stacked menu matches runtime enriched snapshot for legacy managed workspace`() throws {
+        let settings = self.makeSettings()
+        settings.multiAccountMenuLayout = .stacked
+        let legacyID = UUID()
+        let siblingID = UUID()
+        let legacy = CodexAccountTestFixtures.managed(
+            id: legacyID,
+            email: "legacy@example.com",
+            workspaceAccountID: nil,
+            managedHomePath: "/tmp/legacy",
+            updatedAt: 1,
+            lastAuthenticatedAt: 1)
+        let sibling = CodexAccountTestFixtures.managed(
+            id: siblingID,
+            email: "sibling@example.com",
+            workspaceAccountID: "account-sibling",
+            managedHomePath: "/tmp/sibling",
+            updatedAt: 1,
+            lastAuthenticatedAt: 1)
+        let snapshot = CodexAccountTestFixtures.reconciliation(
+            storedAccounts: [legacy, sibling],
+            activeStoredAccount: legacy,
+            activeSource: .managedAccount(id: legacyID),
+            storedAccountRuntimeIdentities: [
+                legacyID: .providerAccount(id: " Account-Runtime "),
+                siblingID: .providerAccount(id: "account-sibling"),
+            ])
+        let projection = CodexVisibleAccountProjection.make(from: snapshot)
+        let legacyProjected = try #require(projection.visibleAccounts.first {
+            $0.selectionSource == .managedAccount(id: legacyID)
+        })
+        let siblingProjected = try #require(projection.visibleAccounts.first {
+            $0.selectionSource == .managedAccount(id: siblingID)
+        })
+        let runtimeEnrichedLegacy = CodexVisibleAccount(
+            id: legacyProjected.id,
+            email: legacyProjected.email,
+            workspaceLabel: legacyProjected.workspaceLabel,
+            workspaceAccountID: "account-runtime",
+            authFingerprint: legacyProjected.authFingerprint,
+            storedAccountID: legacyProjected.storedAccountID,
+            selectionSource: legacyProjected.selectionSource,
+            isActive: legacyProjected.isActive,
+            isLive: legacyProjected.isLive,
+            canReauthenticate: legacyProjected.canReauthenticate,
+            canRemove: legacyProjected.canRemove)
+
+        settings.codexActiveSource = .managedAccount(id: legacyID)
+        settings.cachedCodexAccountMenuProjection = self.cachedProjection(snapshot: snapshot, loadedAt: Date())
+        let store = UsageStore(
+            fetcher: UsageFetcher(),
+            browserDetection: BrowserDetection(cacheTTL: 0),
+            settings: settings)
+        store.codexAccountSnapshots = [runtimeEnrichedLegacy, siblingProjected].map {
+            CodexAccountUsageSnapshot(account: $0, snapshot: nil, error: nil, sourceLabel: "test")
+        }
+        let controller = StatusItemController(
+            store: store,
+            settings: settings,
+            account: AccountInfo(email: nil, plan: nil),
+            updater: DisabledUpdaterController(),
+            preferencesSelection: PreferencesSelection(),
+            statusBar: .system)
+        defer { controller.releaseStatusItemsForTesting() }
+
+        let display = try #require(controller.codexAccountMenuDisplay(for: .codex))
+
+        #expect(legacyProjected.workspaceAccountID == "account-runtime")
+        #expect(display.snapshots.map(\.id).sorted() == [legacyProjected.id, siblingProjected.id].sorted())
     }
 
     @Test
@@ -208,6 +262,7 @@ struct CodexAccountMenuDisplaySnapshotTests {
             fetcher: UsageFetcher(),
             browserDetection: BrowserDetection(cacheTTL: 0),
             settings: settings)
+        store._cancelPlanUtilizationHistoryLoadForTesting()
         let controller = StatusItemController(
             store: store,
             settings: settings,
@@ -256,27 +311,22 @@ struct CodexAccountMenuDisplaySnapshotTests {
         let settings = self.makeSettings()
         let firstID = UUID()
         let secondID = UUID()
-        let first = ManagedCodexAccount(
+        let first = CodexAccountTestFixtures.managed(
             id: firstID,
             email: "first@example.com",
             managedHomePath: "/tmp/first",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let second = ManagedCodexAccount(
+        let second = CodexAccountTestFixtures.managed(
             id: secondID,
             email: "second@example.com",
             managedHomePath: "/tmp/second",
-            createdAt: 1,
             updatedAt: 1,
             lastAuthenticatedAt: 1)
-        let snapshot = CodexAccountReconciliationSnapshot(
+        let snapshot = CodexAccountTestFixtures.reconciliation(
             storedAccounts: [first, second],
             activeStoredAccount: first,
-            liveSystemAccount: nil,
-            matchingStoredAccountForLiveSystemAccount: nil,
-            activeSource: .managedAccount(id: firstID),
-            hasUnreadableAddedAccountStore: false)
+            activeSource: .managedAccount(id: firstID))
         let projection = CodexVisibleAccountProjection.make(from: snapshot)
         let displayedAccount = try #require(projection.visibleAccounts.first {
             $0.selectionSource == .managedAccount(id: secondID)

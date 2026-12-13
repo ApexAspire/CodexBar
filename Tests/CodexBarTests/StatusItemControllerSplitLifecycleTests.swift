@@ -6,6 +6,34 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct StatusItemControllerSplitLifecycleTests {
+    @Test
+    func `placement bounds cover the widest display regardless of arrangement`() {
+        let small = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let wide = CGRect(x: 0, y: 0, width: 3840, height: 2160)
+        let layouts = [
+            [small, wide.offsetBy(dx: -3840, dy: 0)],
+            [small, wide.offsetBy(dx: 1440, dy: 0)],
+            [small, wide.offsetBy(dx: 0, dy: 900)],
+            [wide, wide.offsetBy(dx: 3840, dy: 0)],
+        ]
+        for frames in layouts {
+            let bound = MenuBarStatusItemPlacementPreflight.currentMaximumPreferredPosition(screenFrames: frames)
+            #expect(bound == 3840)
+            #expect(!MenuBarStatusItemPlacementPreflight.shouldClearPreferredPosition(
+                2500, maximumPreferredPosition: bound))
+            #expect(MenuBarStatusItemPlacementPreflight.shouldClearPreferredPosition(
+                6247, maximumPreferredPosition: bound))
+        }
+    }
+
+    @Test
+    func `missing displays retain finite positive saved positions`() {
+        let bound = MenuBarStatusItemPlacementPreflight.currentMaximumPreferredPosition(screenFrames: [])
+        #expect(bound == nil)
+        #expect(!MenuBarStatusItemPlacementPreflight.shouldClearPreferredPosition(
+            20000, maximumPreferredPosition: bound))
+    }
+
     private func disableMenuCardsForTesting() {
         StatusItemController.menuCardRenderingEnabled = false
         StatusItemController.setMenuRefreshEnabledForTesting(false)
@@ -66,18 +94,113 @@ struct StatusItemControllerSplitLifecycleTests {
     }
 
     @Test
+    func `provider config notifications relay background work impact between settings stores`() {
+        self.disableMenuCardsForTesting()
+        let sourceSettings = self.makeSettings()
+        let controllerSettings = self.makeSettings()
+        controllerSettings.statusChecksEnabled = false
+        controllerSettings.refreshFrequency = .manual
+
+        let fetcher = UsageFetcher()
+        let store = UsageStore(
+            fetcher: fetcher,
+            browserDetection: BrowserDetection(cacheTTL: 0),
+            settings: controllerSettings)
+        let controller = StatusItemController(
+            store: store,
+            settings: controllerSettings,
+            account: fetcher.loadAccountInfo(),
+            updater: DisabledUpdaterController(),
+            preferencesSelection: PreferencesSelection(),
+            statusBar: self.makeStatusBarForTesting(),
+            observeProviderConfigNotifications: true)
+        defer { controller.releaseStatusItemsForTesting() }
+
+        let initialBackgroundRevision = controllerSettings.backgroundWorkSettingsRevision
+        let reorderedProviders = Array(sourceSettings.orderedProviders().reversed())
+        sourceSettings.setProviderOrder(reorderedProviders)
+
+        #expect(controllerSettings.orderedProviders() == reorderedProviders)
+        #expect(controllerSettings.backgroundWorkSettingsRevision == initialBackgroundRevision)
+
+        sourceSettings.codexUsageDataSource = .cli
+
+        #expect(controllerSettings.codexUsageDataSource == .cli)
+        #expect(controllerSettings.backgroundWorkSettingsRevision == initialBackgroundRevision + 1)
+    }
+
+    @Test
     func `merged mode removes split provider status items`() throws {
         let (settings, controller) = try self.makeSplitController()
         defer { controller.releaseStatusItemsForTesting() }
 
         #expect(controller.statusItems[.codex] != nil)
         #expect(controller.statusItems[.claude] != nil)
+        #expect(controller.expectedVisibleStatusItemAutosaveNames == ["codexbar-codex", "codexbar-claude"])
 
         settings.mergeIcons = true
         controller.handleProviderConfigChange(reason: "test")
 
         #expect(controller.statusItem.isVisible == true)
         #expect(controller.statusItems.isEmpty)
+        #expect(controller.expectedVisibleStatusItemAutosaveNames == ["codexbar-merged"])
+    }
+
+    @Test
+    func `removing split provider status items clears all menu lifecycle state`() throws {
+        let (settings, controller) = try self.makeSplitController()
+        defer { controller.releaseStatusItemsForTesting() }
+
+        let menus = try [UsageProvider.codex, .claude].map { provider in
+            try #require(controller.providerMenus[provider.instanceID])
+        }
+        let keys = menus.map(ObjectIdentifier.init)
+        for (menu, key) in zip(menus, keys) {
+            controller.menuProviders[key] = .codex
+            controller.menuReadinessSignatures[key] = "readiness"
+            controller.menuIdentitySignatures[key] = "identity"
+            controller.menuSession.markFresh(key)
+            controller.menuSession.deferUntilNextOpen(key)
+            controller.menuSession.deferParentRebuild(key)
+            controller.openMenus[key] = menu
+            controller.menuRefreshTasks[key] = Task {
+                try? await Task.sleep(for: .seconds(60))
+            }
+            controller.closedMenuRebuildTasks[key] = Task {
+                try? await Task.sleep(for: .seconds(60))
+            }
+            controller.openMenuRebuildTasks[key] = Task {
+                try? await Task.sleep(for: .seconds(60))
+            }
+            _ = controller.closedMenuRebuildRequests.replaceRequest(for: key)
+            _ = controller.openMenuRebuildRequests.replaceRequest(for: key)
+            controller.openMenuRebuildsClosingHostedSubviewMenus.insert(key)
+            controller.highlightedMenuItems[key] = NSMenuItem(title: "Highlighted", action: nil, keyEquivalent: "")
+            controller.nativeHighlightDeferredMenuRebuilds[key] = .init(provider: .codex)
+            controller.pendingMenuBaselineResyncs.insert(key)
+        }
+
+        settings.mergeIcons = true
+        controller.handleProviderConfigChange(reason: "test")
+
+        for key in keys {
+            #expect(controller.menuProviders[key] == nil)
+            #expect(controller.menuReadinessSignatures[key] == nil)
+            #expect(controller.menuIdentitySignatures[key] == nil)
+            #expect(controller.menuSession.renderedVersion(for: key) == nil)
+            #expect(!controller.menuSession.isDeferredUntilNextOpen(key))
+            #expect(!controller.menuSession.isParentRebuildDeferred(key))
+            #expect(controller.openMenus[key] == nil)
+            #expect(controller.menuRefreshTasks[key] == nil)
+            #expect(controller.closedMenuRebuildTasks[key] == nil)
+            #expect(controller.openMenuRebuildTasks[key] == nil)
+            #expect(controller.closedMenuRebuildRequests.tokens[key] == nil)
+            #expect(controller.openMenuRebuildRequests.tokens[key] == nil)
+            #expect(!controller.openMenuRebuildsClosingHostedSubviewMenus.contains(key))
+            #expect(controller.highlightedMenuItems[key] == nil)
+            #expect(controller.nativeHighlightDeferredMenuRebuilds[key] == nil)
+            #expect(!controller.pendingMenuBaselineResyncs.contains(key))
+        }
     }
 
     @Test
@@ -114,6 +237,9 @@ struct StatusItemControllerSplitLifecycleTests {
         #expect(controller.statusItem.button?.accessibilityTitle() == "CodexBar")
         #expect(codexButton.accessibilityTitle() == "CodexBar")
         #expect(claudeButton.accessibilityTitle() == "CodexBar")
+        #expect(controller.statusItem.button?.toolTip == nil)
+        #expect(codexButton.toolTip == nil)
+        #expect(claudeButton.toolTip == nil)
     }
 
     @Test
@@ -339,6 +465,43 @@ struct StatusItemControllerSplitLifecycleTests {
         #expect(defaults.double(forKey: key) == 42)
     }
 
+    @Test(arguments: [Double.nan, .infinity, -.infinity], [Double?.none, .some(3000)])
+    func `status item placement preflight clears nonfinite positions`(
+        position: Double,
+        maximumPreferredPosition: Double?) throws
+    {
+        let suite = "StatusItemControllerSplitLifecycleTests-placement-nonfinite-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = MenuBarStatusItemPlacementPreflight.preferredPositionKey(autosaveName: "codexbar-codex")
+        let legacyKey = MenuBarStatusItemPlacementPreflight.preferredPositionKey(autosaveName: "Item-1")
+        let unrelatedKey = MenuBarStatusItemPlacementPreflight.preferredPositionKey(autosaveName: "Item-0")
+        defaults.set(position, forKey: key)
+        defaults.set(position, forKey: legacyKey)
+        defaults.set(42, forKey: unrelatedKey)
+        #expect(try #require(defaults.object(forKey: key) as? NSNumber).doubleValue.isFinite == false)
+
+        #expect(MenuBarStatusItemPlacementPreflight.prepare(
+            defaults: defaults,
+            autosaveName: "codexbar-codex",
+            legacyDefaultItemIndex: 1,
+            maximumPreferredPosition: maximumPreferredPosition))
+
+        #expect(defaults.object(forKey: key) == nil)
+        #expect(defaults.object(forKey: legacyKey) == nil)
+        #expect(defaults.double(forKey: unrelatedKey) == 42)
+    }
+
+    @Test(arguments: [42.0, 2500.0], [Double?.none, .some(3000)])
+    func `status item placement preflight preserves finite positions without requiring a display bound`(
+        position: Double,
+        maximumPreferredPosition: Double?)
+    {
+        #expect(!MenuBarStatusItemPlacementPreflight.shouldClearPreferredPosition(
+            NSNumber(value: position),
+            maximumPreferredPosition: maximumPreferredPosition))
+    }
+
     @Test
     func `status item placement preflight preserves large display position`() throws {
         let suite = "StatusItemControllerSplitLifecycleTests-placement-preserve-large-\(UUID().uuidString)"
@@ -386,6 +549,26 @@ struct StatusItemControllerSplitLifecycleTests {
         defaults.set(false, forKey: "NSStatusItem VisibleCC Item-2")
         #expect(MenuBarStatusItemDefaultsRepair.repairHiddenVisibilityDefaultsIfNeeded(defaults: defaults).isEmpty)
         #expect(defaults.object(forKey: "NSStatusItem VisibleCC Item-2") != nil)
+    }
+
+    @Test
+    func `status item visibility default distinguishes enabled disabled and unset`() throws {
+        let suite = "StatusItemControllerSplitLifecycleTests-visibility-default-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(true, forKey: "NSStatusItem VisibleCC codexbar-merged")
+        defaults.set(false, forKey: "NSStatusItem VisibleCC codexbar-claude")
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(MenuBarStatusItemDefaultsRepair.visibilityDefault(
+            defaults: defaults,
+            autosaveName: "codexbar-merged") == true)
+        #expect(MenuBarStatusItemDefaultsRepair.visibilityDefault(
+            defaults: defaults,
+            autosaveName: "codexbar-claude") == false)
+        #expect(MenuBarStatusItemDefaultsRepair.visibilityDefault(
+            defaults: defaults,
+            autosaveName: "codexbar-codex") == nil)
     }
 
     @Test

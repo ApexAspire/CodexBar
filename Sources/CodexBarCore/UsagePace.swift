@@ -18,6 +18,7 @@ public struct UsagePace: Sendable {
     public let etaSeconds: TimeInterval?
     public let willLastToReset: Bool
     public let runOutProbability: Double?
+    public let speedMultiplierToReset: Double?
 
     public init(
         stage: Stage,
@@ -26,7 +27,8 @@ public struct UsagePace: Sendable {
         actualUsedPercent: Double,
         etaSeconds: TimeInterval?,
         willLastToReset: Bool,
-        runOutProbability: Double? = nil)
+        runOutProbability: Double? = nil,
+        speedMultiplierToReset: Double? = nil)
     {
         self.stage = stage
         self.deltaPercent = deltaPercent
@@ -35,6 +37,24 @@ public struct UsagePace: Sendable {
         self.etaSeconds = etaSeconds
         self.willLastToReset = willLastToReset
         self.runOutProbability = runOutProbability
+        self.speedMultiplierToReset = speedMultiplierToReset
+    }
+
+    package static func dailyTarget(
+        remaining: Double,
+        resetsAt: Date?,
+        now: Date,
+        calendar: Calendar = .current) -> Double?
+    {
+        guard remaining.isFinite, remaining >= 0,
+              let resetsAt, resetsAt.timeIntervalSince1970.isFinite, resetsAt > now,
+              let resetDay = calendar.dateInterval(of: .day, for: resetsAt),
+              let days = calendar.dateComponents(
+                  [.day], from: calendar.startOfDay(for: now), to: resetDay.start).day
+        else { return nil }
+        // Today counts even when almost over. A midnight reset starts the next allowance.
+        let dayCount = max(1, days + (resetsAt > resetDay.start ? 1 : 0))
+        return remaining / Double(dayCount)
     }
 
     public static func weekly(
@@ -78,6 +98,13 @@ public struct UsagePace: Sendable {
         var willLastToReset = false
 
         let paceElapsed = workdayProgress?.elapsedSeconds ?? elapsed
+        let effectiveTimeUntilReset = workdayProgress?.remainingSeconds ?? timeUntilReset
+        let projectedRemainingUsage = paceElapsed > 0
+            ? actual * effectiveTimeUntilReset / paceElapsed
+            : 0
+        let speedMultiplierToReset = Self.safeSpeedMultiplier(
+            remainingCapacity: 100 - actual,
+            projectedRemainingUsage: projectedRemainingUsage)
         if actual >= 100 {
             etaSeconds = 0
         } else if paceElapsed > 0, actual > 0 {
@@ -85,7 +112,6 @@ public struct UsagePace: Sendable {
             if rate > 0 {
                 let remaining = 100 - actual
                 let candidate = remaining / rate
-                let effectiveTimeUntilReset = workdayProgress?.remainingSeconds ?? timeUntilReset
                 if candidate >= effectiveTimeUntilReset {
                     willLastToReset = true
                 } else if let workDays = workdayProgress?.workDays {
@@ -110,7 +136,8 @@ public struct UsagePace: Sendable {
             actualUsedPercent: actual,
             etaSeconds: etaSeconds,
             willLastToReset: willLastToReset,
-            runOutProbability: nil)
+            runOutProbability: nil,
+            speedMultiplierToReset: speedMultiplierToReset)
     }
 
     public static func historical(
@@ -118,7 +145,8 @@ public struct UsagePace: Sendable {
         actualUsedPercent: Double,
         etaSeconds: TimeInterval?,
         willLastToReset: Bool,
-        runOutProbability: Double?) -> UsagePace
+        runOutProbability: Double?,
+        projectedRemainingUsage: Double? = nil) -> UsagePace
     {
         let expected = expectedUsedPercent.clamped(to: 0...100)
         let actual = actualUsedPercent.clamped(to: 0...100)
@@ -130,7 +158,21 @@ public struct UsagePace: Sendable {
             actualUsedPercent: actual,
             etaSeconds: etaSeconds,
             willLastToReset: willLastToReset,
-            runOutProbability: runOutProbability)
+            runOutProbability: runOutProbability,
+            speedMultiplierToReset: projectedRemainingUsage.flatMap {
+                Self.safeSpeedMultiplier(
+                    remainingCapacity: 100 - actual,
+                    projectedRemainingUsage: $0)
+            })
+    }
+
+    private static func safeSpeedMultiplier(
+        remainingCapacity: Double,
+        projectedRemainingUsage: Double) -> Double?
+    {
+        guard remainingCapacity > 0, projectedRemainingUsage > 0 else { return nil }
+        let multiplier = remainingCapacity / projectedRemainingUsage
+        return multiplier.isFinite ? multiplier : nil
     }
 
     private struct WorkdayProgress {
@@ -219,7 +261,7 @@ public struct UsagePace: Sendable {
     }
 
     private static func nextDayBoundary(after date: Date, calendar: Calendar) -> Date? {
-        calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))
+        calendar.dateInterval(of: .day, for: date)?.end
     }
 
     private static func isWorkday(_ date: Date, calendar: Calendar, workDays: Int) -> Bool {

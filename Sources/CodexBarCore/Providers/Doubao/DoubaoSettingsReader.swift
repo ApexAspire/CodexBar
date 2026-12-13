@@ -6,31 +6,60 @@ public struct DoubaoSettingsReader: Sendable {
         "VOLCENGINE_API_KEY",
         "DOUBAO_API_KEY",
     ]
+    public static let accessKeyIDEnvironmentKeys = [
+        "VOLCENGINE_ACCESS_KEY_ID",
+        "VOLCENGINE_ACCESS_KEY",
+        "VOLC_ACCESSKEY",
+        "DOUBAO_ACCESS_KEY_ID",
+    ]
+    public static let secretAccessKeyEnvironmentKeys = [
+        "VOLCENGINE_SECRET_ACCESS_KEY",
+        "VOLCENGINE_SECRET_KEY",
+        "VOLCENGINE_ACCESS_KEY_SECRET",
+        "VOLC_SECRETKEY",
+        "DOUBAO_SECRET_ACCESS_KEY",
+    ]
+    public static let regionEnvironmentKeys = [
+        "VOLCENGINE_REGION",
+        "VOLCENGINE_REGION_ID",
+        "VOLC_REGION",
+        "DOUBAO_REGION",
+    ]
+    public static let defaultRegion = "cn-beijing"
 
     public static func apiKey(
         environment: [String: String] = ProcessInfo.processInfo.environment) -> String?
     {
-        for key in self.apiKeyEnvironmentKeys {
-            guard let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty
-            else {
-                continue
-            }
-            let cleaned = Self.cleaned(raw)
-            if !cleaned.isEmpty {
-                return cleaned
-            }
-        }
-        return nil
+        SettingsValue.first(in: environment, keys: self.apiKeyEnvironmentKeys)
     }
 
-    private static func cleaned(_ raw: String) -> String {
-        var value = raw
-        if (value.hasPrefix("\"") && value.hasSuffix("\"")) ||
-            (value.hasPrefix("'") && value.hasSuffix("'"))
-        {
-            value = String(value.dropFirst().dropLast())
+    public static func accessKeyID(
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> String?
+    {
+        SettingsValue.first(in: environment, keys: self.accessKeyIDEnvironmentKeys)
+    }
+
+    public static func secretAccessKey(
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> String?
+    {
+        SettingsValue.first(in: environment, keys: self.secretAccessKeyEnvironmentKeys)
+    }
+
+    public static func region(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        SettingsValue.first(in: environment, keys: self.regionEnvironmentKeys) ?? self.defaultRegion
+    }
+
+    public static func codingPlanCredentials(
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> DoubaoCodingPlanCredentials?
+    {
+        guard let accessKeyID = self.accessKeyID(environment: environment),
+              let secretAccessKey = self.secretAccessKey(environment: environment)
+        else {
+            return nil
         }
-        return value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DoubaoCodingPlanCredentials(
+            accessKeyID: accessKeyID,
+            secretAccessKey: secretAccessKey,
+            region: self.region(environment: environment))
     }
 }

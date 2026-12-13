@@ -5,10 +5,11 @@ import FoundationNetworking
 
 extension OpenCodeGoUsageFetcher {
     static let optionalZenBalanceTimeout: TimeInterval = 5
+    static let optionalZenBalanceStartDelay: Duration = .milliseconds(25)
     static let optionalZenBalanceJoinGrace: Duration = .milliseconds(250)
 
     public static func zenDashboardURL(workspaceID raw: String?) -> URL {
-        guard let workspaceID = self.normalizeWorkspaceID(raw),
+        guard let workspaceID = OpenCodeWebParsing.normalizeWorkspaceID(raw),
               let url = URL(string: "https://opencode.ai/workspace/\(workspaceID)")
         else {
             return URL(string: "https://opencode.ai")!
@@ -40,26 +41,45 @@ extension OpenCodeGoUsageFetcher {
         }
     }
 
-    static func completedOptionalZenBalance(from task: Task<Double?, Error>) async throws -> Double? {
-        try await withThrowingTaskGroup(of: Double?.self) { group in
-            group.addTask {
-                try await task.value
-            }
-            group.addTask {
-                try await Task.sleep(for: self.optionalZenBalanceJoinGrace)
-                return nil
-            }
+    static func completedOptionalZenBalance(
+        from task: Task<Double?, Error>,
+        timeout: Duration? = Self.optionalZenBalanceJoinGrace) async throws -> Double?
+    {
+        do {
+            return try await self.completedZenBalance(from: task, timeout: timeout)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return nil
+        }
+    }
 
-            let result = try await group.next()
-            group.cancelAll()
-            guard let value = result else {
-                task.cancel()
-                return nil
-            }
-            if value == nil {
-                task.cancel()
-            }
-            return value
+    /// The optional balance join bound, measured from when the balance task was created so a slow
+    /// subscription cannot stack a second full wait on top of the balance request. The app's short
+    /// grace is unchanged; only completeness reads use the optional-balance timeout.
+    static func optionalZenBalanceJoinTimeout(
+        since startedAt: ContinuousClock.Instant,
+        waitForZenBalance: Bool,
+        now: ContinuousClock.Instant = ContinuousClock.now) -> Duration
+    {
+        guard waitForZenBalance else { return self.optionalZenBalanceJoinGrace }
+        let elapsed = startedAt.duration(to: now)
+        let remaining = Duration.seconds(Self.optionalZenBalanceTimeout) - elapsed
+        return max(Duration.zero, remaining)
+    }
+
+    static func completedRequiredZenBalance(from task: Task<Double?, Error>) async throws -> Double? {
+        try await self.completedZenBalance(from: task, timeout: nil)
+    }
+
+    private static func completedZenBalance(
+        from task: Task<Double?, Error>,
+        timeout: Duration?) async throws -> Double?
+    {
+        switch await BoundedTaskJoin(sourceTask: task).value(joinGrace: timeout) {
+        case let .value(value): value
+        case .timedOut: nil
+        case let .failure(error): throw error
         }
     }
 
@@ -67,7 +87,34 @@ extension OpenCodeGoUsageFetcher {
         OpenCodeGoZenBalanceParser.parse(text: text)
     }
 
-    private static func fetchZenBalance(
+    static func fetchZenBalance(
+        workspaceID: String,
+        cookieHeader: String,
+        timeout: TimeInterval,
+        session: URLSession) async throws -> Double?
+    {
+        try await OpenCodeLegacyFallback.fetch(
+            cookieHeader: cookieHeader,
+            isUsableLegacyValue: { $0 != nil },
+            console: {
+                let text = try await self.fetchConsoleText(
+                    url: self.consoleBillingStatusURL,
+                    workspaceID: workspaceID,
+                    cookieHeader: cookieHeader,
+                    timeout: timeout,
+                    session: session)
+                return try OpenCodeGoZenBalanceParser.parseConsoleBillingStatus(text: text)
+            },
+            legacy: {
+                try await self.fetchLegacyZenBalance(
+                    workspaceID: workspaceID,
+                    cookieHeader: cookieHeader,
+                    timeout: timeout,
+                    session: session)
+            })
+    }
+
+    private static func fetchLegacyZenBalance(
         workspaceID: String,
         cookieHeader: String,
         timeout: TimeInterval,
@@ -81,6 +128,18 @@ extension OpenCodeGoUsageFetcher {
         if self.looksSignedOut(text: text) {
             throw OpenCodeGoUsageError.invalidCredentials
         }
-        return self.parseZenBalance(text: text)
+        if let balance = self.parseZenBalance(text: text) {
+            return balance
+        }
+
+        let billingText = try await self.fetchZenBillingText(
+            workspaceID: workspaceID,
+            cookieHeader: cookieHeader,
+            timeout: timeout,
+            session: session)
+        if self.looksSignedOut(text: billingText) {
+            throw OpenCodeGoUsageError.invalidCredentials
+        }
+        return OpenCodeGoZenBalanceParser.parseBillingServerResponse(text: billingText)
     }
 }

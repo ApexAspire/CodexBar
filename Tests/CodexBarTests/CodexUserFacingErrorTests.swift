@@ -85,6 +85,20 @@ struct CodexUserFacingErrorTests {
     }
 
     @Test
+    func `localized cached credits failure preserves cached suffix while sanitizing body`() {
+        let result = CodexBarLocalizationOverride.$appLanguage.withValue("zh-Hant") {
+            let store = self.makeUsageStore(suite: "CodexUserFacingErrorTests-localized-cached-credits")
+            store.lastCreditsError =
+                "Last Codex credits refresh failed: Codex connection failed: failed to fetch codex rate limits: "
+                    + "GET https://chatgpt.com/backend-api/wham/usage failed: 500 Cached values from 2m ago."
+
+            return store.userFacingLastCreditsError
+        }
+
+        #expect(result == "Codex 使用量暫時無法取得。請嘗試重新整理。 使用 2m ago 的快取值。")
+    }
+
+    @Test
     func `cached missing codex CLI failure preserves cached suffix`() {
         let store = self.makeUsageStore(suite: "CodexUserFacingErrorTests-cached-missing-cli")
         store.lastCreditsError =
@@ -130,6 +144,23 @@ struct CodexUserFacingErrorTests {
     }
 
     @Test
+    func `localized cached open A I web timeout preserves cached suffix`() {
+        let result = CodexBarLocalizationOverride.$appLanguage.withValue("zh-Hant") {
+            let store = self.makeUsageStore(suite: "CodexUserFacingErrorTests-localized-openai-web-timeout")
+            store.lastOpenAIDashboardError =
+                "Last OpenAI dashboard refresh failed: "
+                    + "The operation couldn’t be completed. (NSURLErrorDomain error -1001.). "
+                    + "Cached values from 2m ago."
+
+            return store.userFacingLastOpenAIDashboardError
+        }
+
+        #expect(
+            result ==
+                "OpenAI Web 重新整理逾時。請重新整理 OpenAI Cookie 後再試一次。 使用 2m ago 的快取值。")
+    }
+
+    @Test
     func `open A I web network error becomes connection guidance`() {
         let store = self.makeUsageStore(suite: "CodexUserFacingErrorTests-openai-web-network")
         store.lastOpenAIDashboardError = "The operation couldn’t be completed. (NSURLErrorDomain error -1004.)"
@@ -150,6 +181,21 @@ struct CodexUserFacingErrorTests {
     }
 
     @Test
+    func `successful provider diagnostic does not make usage stale`() {
+        let settings = self.makeSettingsStore(suite: "CodexUserFacingErrorTests-success-diagnostic")
+        let store = self.makeUsageStore(settings: settings)
+        store.diagnostics[.grok] = GrokStatusProbe.teamUsageUnavailableMessage
+
+        #expect(store.userFacingError(for: .grok) == GrokStatusProbe.teamUsageUnavailableMessage)
+        #expect(!store.isStale(provider: .grok))
+
+        let pane = ProvidersPane(settings: settings, store: store)
+        let display = pane.providerErrorDisplay(.grok)
+        #expect(display?.preview == GrokStatusProbe.teamUsageUnavailableMessage)
+        #expect(display?.full == GrokStatusProbe.teamUsageUnavailableMessage)
+    }
+
+    @Test
     func `providers pane codex model uses sanitized values`() {
         let settings = self.makeSettingsStore(suite: "CodexUserFacingErrorTests-pane-model")
         let store = self.makeUsageStore(settings: settings)
@@ -163,7 +209,7 @@ struct CodexUserFacingErrorTests {
         store.lastOpenAIDashboardError = "Frame load interrupted"
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let model = pane._test_menuCardModel(for: .codex)
+        let model = pane.store.menuCardModel(for: .codex, context: .settings)
 
         #expect(model.subtitleText == "Codex usage is temporarily unavailable. Try refreshing.")
         #expect(
@@ -177,6 +223,38 @@ struct CodexUserFacingErrorTests {
     }
 
     @Test
+    func `menu card hides optional codex setup diagnostics kept by providers pane`() throws {
+        let settings = self.makeSettingsStore(suite: "CodexUserFacingErrorTests-menu-diagnostics")
+        let store = self.makeUsageStore(settings: settings)
+        store.lastCreditsError = UsageError.noRateLimitsFound.errorDescription
+        store.lastOpenAIDashboardError =
+            "No matching OpenAI web session found. Sign in to chatgpt.com, then refresh OpenAI cookies."
+
+        let fetcher = UsageFetcher(environment: [:])
+        let menuModel = try withStatusItemControllerForTesting(
+            store: store,
+            settings: settings,
+            fetcher: fetcher)
+        { controller in
+            try #require(controller.menuCardModel(for: .codex))
+        }
+        let pane = ProvidersPane(settings: settings, store: store)
+        let settingsModel = pane.store.menuCardModel(for: .codex, context: .settings)
+        let settingsDiagnostic = pane.openAIWebDiagnostic(for: .codex)
+        let settingsInfoRows = ProviderMetricsInlineView.infoRows(
+            for: settingsModel,
+            openAIWebDiagnostic: settingsDiagnostic)
+
+        #expect(menuModel.creditsText == nil)
+        #expect(menuModel.creditsHintText == nil)
+        #expect(settingsModel.creditsText == UsageError.noRateLimitsFound.errorDescription)
+        #expect(settingsModel.creditsHintText?.contains("No matching OpenAI web session found") == true)
+        #expect(settingsInfoRows.contains { row in
+            row.id == .openAIWeb && row.value.contains("No matching OpenAI web session found")
+        })
+    }
+
+    @Test
     func `providers pane codex error display keeps raw full text for copy`() {
         let settings = self.makeSettingsStore(suite: "CodexUserFacingErrorTests-pane-error-display")
         let store = self.makeUsageStore(settings: settings)
@@ -186,7 +264,7 @@ struct CodexUserFacingErrorTests {
         store.errors[.codex] = raw
 
         let pane = ProvidersPane(settings: settings, store: store)
-        let display = pane._test_providerErrorDisplay(for: .codex)
+        let display = pane.providerErrorDisplay(.codex)
 
         #expect(display?.preview == "Codex usage is temporarily unavailable. Try refreshing.")
         #expect(display?.full == raw)
@@ -222,7 +300,6 @@ struct CodexUserFacingErrorTests {
             minimaxCookieStore: InMemoryMiniMaxCookieStore(),
             minimaxAPITokenStore: InMemoryMiniMaxAPITokenStore(),
             kimiTokenStore: InMemoryKimiTokenStore(),
-            kimiK2TokenStore: InMemoryKimiK2TokenStore(),
             augmentCookieStore: InMemoryCookieHeaderStore(),
             ampCookieStore: InMemoryCookieHeaderStore(),
             copilotTokenStore: InMemoryCopilotTokenStore(),

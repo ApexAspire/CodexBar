@@ -163,22 +163,6 @@ enum MiniMaxBillingHistoryParser {
         try JSONDecoder().decode(MiniMaxBillingHistoryPayload.self, from: data)
     }
 
-    static func parse(
-        data: Data,
-        now: Date = Date(),
-        calendar: Calendar = .current) throws -> MiniMaxBillingSummary
-    {
-        let payload = try self.decodePayload(data: data)
-        if let status = payload.baseResp?.statusCode, status != 0 {
-            let message = payload.baseResp?.statusMessage ?? "status_code \(status)"
-            throw MiniMaxUsageError.apiError(message)
-        }
-        guard !payload.chargeRecords.isEmpty || (payload.totalCount ?? 0) == 0 else {
-            throw MiniMaxUsageError.parseFailed("Missing MiniMax billing records.")
-        }
-        return self.aggregate(records: payload.chargeRecords, now: now, calendar: calendar)
-    }
-
     static func aggregate(
         records: [MiniMaxBillingRecord],
         now: Date = Date(),
@@ -355,6 +339,6 @@ enum MiniMaxBillingHistoryParser {
               let month = components.month,
               let day = components.day
         else { return "" }
-        return String(format: "%04d-%02d-%02d", year, month, day)
+        return CostUsageLocalDay.key(year: year, month: month, day: day)
     }
 }

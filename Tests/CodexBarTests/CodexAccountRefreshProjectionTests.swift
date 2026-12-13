@@ -23,13 +23,10 @@ extension CodexAccountScopedRefreshTests {
             identity: .providerAccount(id: "acct-live-collapse"))
 
         let managedAccountID = try #require(UUID(uuidString: "DDDDDDDD-EEEE-FFFF-AAAA-191919191919"))
-        let managedAccount = ManagedCodexAccount(
+        let managedAccount = CodexAccountTestFixtures.managed(
             id: managedAccountID,
             email: "managed-collapse@example.com",
-            managedHomePath: "/tmp/codex-managed-collapse",
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 2)
+            managedHomePath: "/tmp/codex-managed-collapse")
         let staleStoreURL = try self.makeManagedAccountStoreURL(accounts: [managedAccount])
         let emptyStoreURL = try self.makeManagedAccountStoreURL(accounts: [])
         defer {
@@ -54,7 +51,9 @@ extension CodexAccountScopedRefreshTests {
         await store.refreshProvider(.codex, allowDisabled: true)
 
         #expect(store.snapshots[.codex]?.primary?.usedPercent == 42)
-        #expect(store.codexAccountSnapshots.isEmpty)
+        #expect(store.codexAccountSnapshots.count == 1)
+        #expect(store.codexAccountSnapshots.first?.account.email == "live-collapse@example.com")
+        #expect(store.codexAccountSnapshots.first?.snapshot?.primary?.usedPercent == 42)
     }
 
     @Test
@@ -66,9 +65,9 @@ extension CodexAccountScopedRefreshTests {
 
         let targetID = try #require(UUID(uuidString: "DDDDDDDD-EEEE-FFFF-AAAA-202020202020"))
         let siblingID = try #require(UUID(uuidString: "DDDDDDDD-EEEE-FFFF-AAAA-212121212121"))
-        let targetHome = FileManager.default.temporaryDirectory
+        let targetHome = CodexCredentialFixtures.root
             .appendingPathComponent("codex-visible-managed-auth-removed-\(UUID().uuidString)", isDirectory: true)
-        let siblingHome = FileManager.default.temporaryDirectory
+        let siblingHome = CodexCredentialFixtures.root
             .appendingPathComponent(
                 "codex-visible-managed-auth-removed-sibling-\(UUID().uuidString)",
                 isDirectory: true)
@@ -78,28 +77,22 @@ extension CodexAccountScopedRefreshTests {
             plan: "Pro",
             accountId: "acct-managed-removed")
         let oldFingerprint = try #require(CodexAuthFingerprint.fingerprint(homePath: targetHome.path))
-        let targetAccount = ManagedCodexAccount(
+        let targetAccount = CodexAccountTestFixtures.managed(
             id: targetID,
             email: "managed-removed@example.com",
             providerAccountID: "acct-managed-removed",
             workspaceLabel: "Managed Team",
             workspaceAccountID: "acct-managed-removed",
             authFingerprint: oldFingerprint,
-            managedHomePath: targetHome.path,
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 2)
-        let siblingAccount = ManagedCodexAccount(
+            managedHomePath: targetHome.path)
+        let siblingAccount = CodexAccountTestFixtures.managed(
             id: siblingID,
             email: "managed-removed-sibling@example.com",
             providerAccountID: "acct-managed-removed-sibling",
             workspaceLabel: "Sibling Team",
             workspaceAccountID: "acct-managed-removed-sibling",
             authFingerprint: "sibling-managed-removed",
-            managedHomePath: siblingHome.path,
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 2)
+            managedHomePath: siblingHome.path)
         let storeURL = try self.makeManagedAccountStoreURL(accounts: [targetAccount, siblingAccount])
         defer {
             settings._test_managedCodexAccountStoreURL = nil
@@ -124,18 +117,11 @@ extension CodexAccountScopedRefreshTests {
             if context.env["CODEX_HOME"] == targetHomePath {
                 return try await blocker.awaitResult()
             }
-            return UsageSnapshot(
-                primary: RateWindow(
-                    usedPercent: 9,
-                    windowMinutes: 300,
-                    resetsAt: nil,
-                    resetDescription: nil),
-                secondary: nil,
+            return CodexAccountTestFixtures.usage(
+                usedPercent: 9,
                 updatedAt: now,
-                identity: ProviderIdentitySnapshot(
-                    providerID: .codex,
-                    accountEmail: "managed-removed-sibling@example.com",
-                    accountOrganization: nil,
+                identity: CodexAccountTestFixtures.identity(
+                    email: "managed-removed-sibling@example.com",
                     loginMethod: "Sibling Team"))
         }
 
@@ -156,28 +142,26 @@ extension CodexAccountScopedRefreshTests {
     }
 
     @Test
-    func `startup snapshot hydration refreshes managed auth fingerprint from disk`() throws {
+    func `startup snapshot hydration refreshes managed auth fingerprint with composite disk owner`() throws {
         let settings = self.makeSettingsStore(
             suite: "CodexAccountScopedRefreshTests-startup-managed-auth-hydration")
         settings.refreshFrequency = .manual
         settings.multiAccountMenuLayout = .stacked
 
         let accountID = try #require(UUID(uuidString: "DDDDDDDD-EEEE-FFFF-AAAA-222222222222"))
-        let managedHome = FileManager.default.temporaryDirectory
+        let managedHome = CodexCredentialFixtures.root
             .appendingPathComponent("codex-visible-managed-startup-\(UUID().uuidString)", isDirectory: true)
         try Self.writeCodexAuthFile(
             homeURL: managedHome,
             email: "managed-startup@example.com",
-            plan: "Pro")
+            plan: "Pro",
+            accountId: "acct-managed-startup")
         let oldFingerprint = try #require(CodexAuthFingerprint.fingerprint(homePath: managedHome.path))
-        let managedAccount = ManagedCodexAccount(
+        let managedAccount = CodexAccountTestFixtures.managed(
             id: accountID,
             email: "managed-startup@example.com",
             authFingerprint: oldFingerprint,
-            managedHomePath: managedHome.path,
-            createdAt: 1,
-            updatedAt: 2,
-            lastAuthenticatedAt: 2)
+            managedHomePath: managedHome.path)
         let storeURL = try self.makeManagedAccountStoreURL(accounts: [managedAccount])
         let snapshotURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("codex-visible-managed-startup-\(UUID().uuidString).json")
@@ -193,11 +177,13 @@ extension CodexAccountScopedRefreshTests {
         let staleAccount = try #require(settings.codexVisibleAccountProjection.visibleAccounts
             .first { $0.storedAccountID == accountID })
         #expect(staleAccount.authFingerprint == oldFingerprint)
+        #expect(staleAccount.workspaceAccountID == "acct-managed-startup")
 
         try Self.writeCodexAuthFile(
             homeURL: managedHome,
             email: "managed-startup@example.com",
-            plan: "Team")
+            plan: "Team",
+            accountId: "acct-managed-startup")
         let newFingerprint = try #require(CodexAuthFingerprint.fingerprint(homePath: managedHome.path))
         #expect(newFingerprint != oldFingerprint)
 
@@ -221,7 +207,7 @@ extension CodexAccountScopedRefreshTests {
                 error: nil,
                 sourceLabel: "cached"),
         ])
-        #expect(snapshotStore.load(for: [staleAccount]).isEmpty)
+        #expect(snapshotStore.load(for: [staleAccount]).count == 1)
 
         let store = UsageStore(
             fetcher: UsageFetcher(environment: [:]),
@@ -235,5 +221,43 @@ extension CodexAccountScopedRefreshTests {
         #expect(hydrated.id == freshAccount.id)
         #expect(hydrated.account.authFingerprint == newFingerprint)
         #expect(hydrated.snapshot?.primary?.usedPercent == 64)
+    }
+
+    @Test
+    func `snapshot hydration never crosses members of the same provider workspace`() {
+        let snapshotURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("codex-provider-member-isolation-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: snapshotURL) }
+
+        let priorAccount = CodexVisibleAccount(
+            id: "shared-row-id",
+            email: "first-member@example.com",
+            workspaceAccountID: "workspace-shared-by-members",
+            storedAccountID: nil,
+            selectionSource: .liveSystem,
+            isActive: true,
+            isLive: true,
+            canReauthenticate: false,
+            canRemove: false)
+        let otherMember = CodexVisibleAccount(
+            id: "shared-row-id",
+            email: "second-member@example.com",
+            workspaceAccountID: "workspace-shared-by-members",
+            storedAccountID: nil,
+            selectionSource: .liveSystem,
+            isActive: true,
+            isLive: true,
+            canReauthenticate: false,
+            canRemove: false)
+        let snapshotStore = FileCodexAccountUsageSnapshotStore(fileURL: snapshotURL)
+        snapshotStore.store([
+            CodexAccountUsageSnapshot(
+                account: priorAccount,
+                snapshot: self.codexSnapshot(email: priorAccount.email, usedPercent: 64),
+                error: nil,
+                sourceLabel: "cached"),
+        ])
+
+        #expect(snapshotStore.load(for: [otherMember]).isEmpty)
     }
 }

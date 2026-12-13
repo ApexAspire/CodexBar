@@ -45,21 +45,19 @@ struct PathBuilderTests {
     }
 
     @Test
-    func `login shell cache retries after timed out nil capture`() {
+    func `login shell cache retries after timed out nil capture`() async {
         let capture = LoginShellPathCaptureStub([
             nil,
             ["/login/bin", "/usr/bin"],
         ])
 
         let cache = LoginShellPathCache { _, _ in capture.next() }
-        let semaphore = DispatchSemaphore(value: 0)
-        var firstResult: [String]?
-        cache.captureOnce(shell: "/unused", timeout: 0.01) { result in
-            firstResult = result
-            semaphore.signal()
+        let firstResult: [String]? = await withCheckedContinuation { continuation in
+            cache.captureOnce(shell: "/unused", timeout: 0.01) { result in
+                continuation.resume(returning: result)
+            }
         }
 
-        #expect(semaphore.wait(timeout: .now() + 2.0) == .success)
         #expect(firstResult == nil)
         #expect(cache.current == nil)
 
@@ -98,7 +96,7 @@ struct PathBuilderTests {
         let escapedMarker = Self.shellSingleQuoted(marker)
         let script = """
         (
-          trap '' TERM
+          trap '' HUP TERM
           touch \(escapedMarker)
           while :; do sleep 1; done
         ) &
@@ -157,6 +155,99 @@ struct PathBuilderTests {
             fileManager: fm,
             home: "/home/test")
         #expect(resolved == "/env/bin/codex")
+    }
+
+    @Test
+    func `resolves codex from bundled ChatGPT app`() {
+        let appPath = "/Applications/ChatGPT.app/Contents/Resources/codex"
+        let fm = MockFileManager(executables: [appPath])
+
+        let resolved = BinaryLocator.resolveCodexBinary(
+            env: ["PATH": "/missing/bin"],
+            loginPATH: nil,
+            commandV: { _, _, _, _ in nil },
+            aliasResolver: { _, _, _, _, _ in nil },
+            launchCandidateFilter: { _, _ in true },
+            fileManager: fm,
+            home: "/Users/test")
+
+        #expect(resolved == appPath)
+    }
+
+    @Test
+    func `resolves codex from user bundled ChatGPT app`() {
+        let appPath = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let fm = MockFileManager(executables: [appPath])
+
+        let resolved = BinaryLocator.resolveCodexBinary(
+            env: ["PATH": "/missing/bin"],
+            loginPATH: nil,
+            commandV: { _, _, _, _ in nil },
+            aliasResolver: { _, _, _, _, _ in nil },
+            launchCandidateFilter: { _, _ in true },
+            fileManager: fm,
+            home: "/Users/test")
+
+        #expect(resolved == appPath)
+    }
+
+    @Test
+    func `prefers bundled ChatGPT app over legacy Codex app within one scope`() {
+        let chatGPTPath = "/Applications/ChatGPT.app/Contents/Resources/codex"
+        let codexPath = "/Applications/Codex.app/Contents/Resources/codex"
+        let fm = MockFileManager(executables: [chatGPTPath, codexPath])
+
+        let resolved = BinaryLocator.resolveCodexBinary(
+            env: ["PATH": "/missing/bin"],
+            loginPATH: nil,
+            commandV: { _, _, _, _ in nil },
+            aliasResolver: { _, _, _, _, _ in nil },
+            launchCandidateFilter: { _, _ in true },
+            fileManager: fm,
+            home: "/Users/test")
+
+        #expect(resolved == chatGPTPath)
+    }
+
+    @Test
+    func `preserves user app precedence over system ChatGPT app`() {
+        let userCodexPath = "/Users/test/Applications/Codex.app/Contents/Resources/codex"
+        let systemChatGPTPath = "/Applications/ChatGPT.app/Contents/Resources/codex"
+        let fm = MockFileManager(executables: [userCodexPath, systemChatGPTPath])
+
+        let resolved = BinaryLocator.resolveCodexBinary(
+            env: ["PATH": "/missing/bin"],
+            loginPATH: nil,
+            commandV: { _, _, _, _ in nil },
+            aliasResolver: { _, _, _, _, _ in nil },
+            launchCandidateFilter: { _, _ in true },
+            fileManager: fm,
+            home: "/Users/test")
+
+        #expect(resolved == userCodexPath)
+    }
+
+    @Test
+    func `skips blocked ChatGPT app and falls back to legacy Codex app`() {
+        let chatGPTPath = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let codexPath = "/Users/test/Applications/Codex.app/Contents/Resources/codex"
+        let fm = MockFileManager(executables: [chatGPTPath, codexPath])
+        var checked: [String] = []
+
+        let resolved = BinaryLocator.resolveCodexBinary(
+            env: ["PATH": "/missing/bin"],
+            loginPATH: nil,
+            commandV: { _, _, _, _ in nil },
+            aliasResolver: { _, _, _, _, _ in nil },
+            launchCandidateFilter: { path, _ in
+                checked.append(path)
+                return path != chatGPTPath
+            },
+            fileManager: fm,
+            home: "/Users/test")
+
+        #expect(resolved == codexPath)
+        #expect(checked == [chatGPTPath, codexPath])
     }
 
     @Test
@@ -234,7 +325,8 @@ struct PathBuilderTests {
             path: "/Applications/Codex.app/Contents/Resources/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
-            spctlAssessment: { _ in "accepted\nsource=Notarized Developer ID" },
+            spctlAssessment: { _ in .init(output: "accepted\nsource=Notarized Developer ID", exitStatus: 0) },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(allowed)
@@ -249,8 +341,162 @@ struct PathBuilderTests {
             hasExtendedAttribute: { _, name in name == "com.apple.malware" },
             spctlAssessment: { _ in
                 assessed = true
-                return "accepted\nsource=Notarized Developer ID"
+                return .init(output: "accepted\nsource=Notarized Developer ID", exitStatus: 0)
             },
+            appSignatureIsTrusted: { _ in true },
+            isMachOExecutable: { _ in true })
+
+        #expect(!allowed)
+        #expect(!assessed)
+    }
+
+    @Test
+    func `Codex launch preflight validates containing app bundle`() {
+        let executable = "/Applications/ChatGPT.app/Contents/Resources/codex"
+        let bundle = "/Applications/ChatGPT.app"
+        var assessedPaths: [String] = []
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable,
+            fileManager: MockFileManager(executables: []),
+            hasExtendedAttribute: { path, name in
+                path == bundle && name == "com.apple.quarantine"
+            },
+            spctlAssessment: { path in
+                assessedPaths.append(path)
+                return .init(output: "\(path): accepted\nsource=Notarized Developer ID", exitStatus: 0)
+            },
+            appSignatureIsTrusted: { path in path == bundle },
+            isMachOExecutable: { path in path == executable })
+
+        #expect(allowed)
+        #expect(assessedPaths == [bundle])
+    }
+
+    @Test
+    func `Codex launch preflight blocks unexpected app signing identity`() {
+        let executable = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let bundle = "/Users/test/Applications/ChatGPT.app"
+        var assessed = false
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable,
+            fileManager: MockFileManager(executables: []),
+            hasExtendedAttribute: { _, _ in false },
+            spctlAssessment: { _ in
+                assessed = true
+                return .init(output: "accepted", exitStatus: 0)
+            },
+            appSignatureIsTrusted: { path in
+                #expect(path == bundle)
+                return false
+            },
+            isMachOExecutable: { path in path == executable })
+
+        #expect(!allowed)
+        #expect(!assessed)
+    }
+
+    @Test
+    func `Codex launch preflight blocks rejected containing app bundle`() {
+        let executable = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let bundle = "/Users/test/Applications/ChatGPT.app"
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable,
+            fileManager: MockFileManager(executables: []),
+            hasExtendedAttribute: { _, _ in false },
+            spctlAssessment: { path in
+                #expect(path == bundle)
+                return .init(output: "\(path): rejected\nsource=no usable signature", exitStatus: 3)
+            },
+            appSignatureIsTrusted: { _ in true },
+            isMachOExecutable: { path in path == executable })
+
+        #expect(!allowed)
+    }
+
+    @Test
+    func `Codex launch preflight requires successful app bundle assessment`() {
+        let executable = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let bundle = "/Users/test/Applications/ChatGPT.app"
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable,
+            fileManager: MockFileManager(executables: []),
+            hasExtendedAttribute: { _, _ in false },
+            spctlAssessment: { path in
+                #expect(path == bundle)
+                return .init(output: "\(path): accepted", exitStatus: 1)
+            },
+            appSignatureIsTrusted: { _ in true },
+            isMachOExecutable: { path in path == executable })
+
+        #expect(!allowed)
+    }
+
+    @Test
+    func `Codex launch preflight rejects indeterminate app assessment`() {
+        let executable = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let bundle = "/Users/test/Applications/ChatGPT.app"
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable,
+            fileManager: MockFileManager(executables: []),
+            hasExtendedAttribute: { _, _ in false },
+            spctlAssessment: { path in
+                #expect(path == bundle)
+                return .init(output: "internal code signing error", exitStatus: 0)
+            },
+            appSignatureIsTrusted: { _ in true },
+            isMachOExecutable: { path in path == executable })
+
+        #expect(!allowed)
+    }
+
+    @Test
+    func `Codex launch preflight fails closed when app bundle cannot be assessed`() {
+        let executable = "/Users/test/Applications/ChatGPT.app/Contents/Resources/codex"
+        let bundle = "/Users/test/Applications/ChatGPT.app"
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable,
+            fileManager: MockFileManager(executables: []),
+            hasExtendedAttribute: { path, name in
+                path == bundle && name == "com.apple.quarantine"
+            },
+            spctlAssessment: { path in
+                #expect(path == bundle)
+                return nil
+            },
+            appSignatureIsTrusted: { _ in true },
+            isMachOExecutable: { _ in false })
+
+        #expect(!allowed)
+    }
+
+    @Test
+    func `Codex launch preflight blocks app bundled executable symlink escaping the bundle`() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bundle = root.appendingPathComponent("ChatGPT.app")
+        let resources = bundle.appendingPathComponent("Contents/Resources")
+        let executable = resources.appendingPathComponent("codex")
+        let escapedTarget = root.appendingPathComponent("outside-codex")
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try Data().write(to: escapedTarget)
+        try FileManager.default.createSymbolicLink(at: executable, withDestinationURL: escapedTarget)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var assessed = false
+
+        let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
+            path: executable.path,
+            fileManager: FileManager.default,
+            hasExtendedAttribute: { _, _ in false },
+            spctlAssessment: { _ in
+                assessed = true
+                return .init(output: "accepted", exitStatus: 0)
+            },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(!allowed)
@@ -260,10 +506,11 @@ struct PathBuilderTests {
     @Test
     func `Codex launch preflight blocks quarantined script without native assessment`() {
         let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
-            path: "/opt/homebrew/bin/codex",
+            path: "/synthetic/bin/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
             spctlAssessment: { _ in nil },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in false })
 
         #expect(!allowed)
@@ -275,7 +522,8 @@ struct PathBuilderTests {
             path: "/Applications/Codex.app/Contents/Resources/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, _ in false },
-            spctlAssessment: { _ in "rejected\nCSSMERR_TP_CERT_REVOKED" },
+            spctlAssessment: { _ in .init(output: "rejected\nCSSMERR_TP_CERT_REVOKED", exitStatus: 3) },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(!allowed)
@@ -284,10 +532,11 @@ struct PathBuilderTests {
     @Test
     func `Codex launch preflight blocks generic Gatekeeper rejection`() {
         let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
-            path: "/opt/homebrew/bin/codex",
+            path: "/synthetic/bin/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, _ in false },
-            spctlAssessment: { _ in "rejected\nsource=no usable signature" },
+            spctlAssessment: { _ in .init(output: "rejected\nsource=no usable signature", exitStatus: 3) },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(!allowed)
@@ -296,10 +545,15 @@ struct PathBuilderTests {
     @Test
     func `Codex launch preflight allows valid signed command line binary assessment`() {
         let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
-            path: "/opt/homebrew/bin/codex",
+            path: "/synthetic/bin/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
-            spctlAssessment: { path in "\(path): rejected (the code is valid but does not seem to be an app)" },
+            spctlAssessment: { path in
+                .init(
+                    output: "\(path): rejected (the code is valid but does not seem to be an app)",
+                    exitStatus: 3)
+            },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(allowed)
@@ -308,15 +562,18 @@ struct PathBuilderTests {
     @Test
     func `Codex launch preflight blocks revoked assessment even with non app rejection text`() {
         let allowed = CodexLaunchPreflight.isLaunchCandidateAllowed(
-            path: "/opt/homebrew/bin/codex",
+            path: "/synthetic/bin/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
             spctlAssessment: { _ in
-                """
-                rejected (the code is valid but does not seem to be an app)
-                CSSMERR_TP_CERT_REVOKED
-                """
+                .init(
+                    output: """
+                    rejected (the code is valid but does not seem to be an app)
+                    CSSMERR_TP_CERT_REVOKED
+                    """,
+                    exitStatus: 3)
             },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(!allowed)
@@ -328,7 +585,10 @@ struct PathBuilderTests {
             path: "/tmp/code is valid but does not seem to be an app/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
-            spctlAssessment: { path in "\(path): rejected\nsource=no usable signature" },
+            spctlAssessment: { path in
+                .init(output: "\(path): rejected\nsource=no usable signature", exitStatus: 3)
+            },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(!allowed)
@@ -340,7 +600,10 @@ struct PathBuilderTests {
             path: "/tmp/x: code is valid but does not seem to be an app/codex",
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
-            spctlAssessment: { path in "\(path): rejected\nsource=no usable signature" },
+            spctlAssessment: { path in
+                .init(output: "\(path): rejected\nsource=no usable signature", exitStatus: 3)
+            },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(!allowed)
@@ -353,12 +616,15 @@ struct PathBuilderTests {
             fileManager: MockFileManager(executables: []),
             hasExtendedAttribute: { _, name in name == "com.apple.quarantine" },
             spctlAssessment: { path in
-                """
-                \(path): accepted
-                source=revoked quarantine marker
-                origin=malware test fixture
-                """
+                .init(
+                    output: """
+                    \(path): accepted
+                    source=revoked quarantine marker
+                    origin=malware test fixture
+                    """,
+                    exitStatus: 0)
             },
+            appSignatureIsTrusted: { _ in true },
             isMachOExecutable: { _ in true })
 
         #expect(allowed)
@@ -496,10 +762,16 @@ struct PathBuilderTests {
         #expect(resolved == aliasPath)
     }
 
-    @Test
-    func `resolves claude from well-known cmux path when shell lookups fail`() {
-        let cmuxPath = "/Applications/cmux.app/Contents/Resources/bin/claude"
-        let fm = MockFileManager(executables: [cmuxPath])
+    @Test(arguments: [
+        ["/Applications/cmux.app/Contents/Resources/bin/claude"],
+        ["/Users/test/.claude/bin/claude"],
+        ["/Users/test/.local/bin/claude"],
+        ["/Users/test/.claude/local/claude", "/Users/test/.claude/bin/claude"],
+        ["/Users/test/.claude/bin/claude", "/Applications/cmux.app/Contents/Resources/bin/claude"],
+        ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
+    ])
+    func `resolves well-known claude paths in priority order`(executables: [String]) {
+        let fm = MockFileManager(executables: Set(executables))
         let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
         let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
 
@@ -510,96 +782,7 @@ struct PathBuilderTests {
             aliasResolver: aliasResolver,
             fileManager: fm,
             home: "/Users/test")
-        #expect(resolved == cmuxPath)
-    }
-
-    @Test
-    func `resolves claude from well-known home dir path`() {
-        let homePath = "/Users/test/.claude/bin/claude"
-        let fm = MockFileManager(executables: [homePath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == homePath)
-    }
-
-    @Test
-    func `resolves claude from native installer path`() {
-        let nativePath = "/Users/test/.local/bin/claude"
-        let fm = MockFileManager(executables: [nativePath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == nativePath)
-    }
-
-    @Test
-    func `prefers migrated local claude path over legacy home dir path`() {
-        let migratedPath = "/Users/test/.claude/local/claude"
-        let legacyPath = "/Users/test/.claude/bin/claude"
-        let fm = MockFileManager(executables: [migratedPath, legacyPath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == migratedPath)
-    }
-
-    @Test
-    func `prefers user managed well-known path over cmux path`() {
-        let homePath = "/Users/test/.claude/bin/claude"
-        let cmuxPath = "/Applications/cmux.app/Contents/Resources/bin/claude"
-        let fm = MockFileManager(executables: [homePath, cmuxPath])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == homePath)
-    }
-
-    @Test
-    func `prefers homebrew arm path over usr local fallback`() {
-        let fm = MockFileManager(executables: [
-            "/opt/homebrew/bin/claude",
-            "/usr/local/bin/claude",
-        ])
-        let commandV: (String, String?, TimeInterval, FileManager) -> String? = { _, _, _, _ in nil }
-        let aliasResolver: (String, String?, TimeInterval, FileManager, String) -> String? = { _, _, _, _, _ in nil }
-
-        let resolved = BinaryLocator.resolveClaudeBinary(
-            env: ["SHELL": "/bin/zsh"],
-            loginPATH: nil,
-            commandV: commandV,
-            aliasResolver: aliasResolver,
-            fileManager: fm,
-            home: "/Users/test")
-        #expect(resolved == "/opt/homebrew/bin/claude")
+        #expect(resolved == executables.first)
     }
 
     @Test

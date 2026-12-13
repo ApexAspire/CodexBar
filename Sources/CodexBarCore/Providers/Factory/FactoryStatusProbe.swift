@@ -1,7 +1,9 @@
 import Foundation
-import SweetCookieKit
-
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 #if os(macOS)
+import SweetCookieKit
 
 private let factoryCookieImportOrder: BrowserCookieImportOrder =
     ProviderDefaults.metadata[.factory]?.browserCookieOrder ?? Browser.defaultImportOrder
@@ -10,7 +12,7 @@ private let factoryCookieImportOrder: BrowserCookieImportOrder =
 
 /// Imports Factory session cookies from browser cookies.
 public enum FactoryCookieImporter {
-    private static let cookieClient = BrowserCookieClient()
+    @TaskLocal static var cookieClient = BrowserCookieClient()
     private static let sessionCookieNames: Set<String> = [
         "wos-session",
         "__Secure-next-auth.session-token",
@@ -28,49 +30,8 @@ public enum FactoryCookieImporter {
         "__Secure-authjs.session-token",
         "authjs.session-token",
     ]
-    private static let appBaseURL = URL(string: "https://app.factory.ai")!
-    private static let authBaseURL = URL(string: "https://auth.factory.ai")!
-    private static let apiBaseURL = URL(string: "https://api.factory.ai")!
 
-    public struct SessionInfo: Sendable {
-        public let cookies: [HTTPCookie]
-        public let sourceLabel: String
-
-        public init(cookies: [HTTPCookie], sourceLabel: String) {
-            self.cookies = cookies
-            self.sourceLabel = sourceLabel
-        }
-
-        public var cookieHeader: String {
-            self.cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-        }
-    }
-
-    /// Returns all Factory sessions across supported browsers.
-    public static func importSessions(
-        browserDetection: BrowserDetection,
-        logger: ((String) -> Void)? = nil) throws -> [SessionInfo]
-    {
-        let log: (String) -> Void = { msg in logger?("[factory-cookie] \(msg)") }
-        var sessions: [SessionInfo] = []
-
-        // Filter to cookie-eligible browsers to avoid unnecessary keychain prompts
-        let installedBrowsers = factoryCookieImportOrder.cookieImportCandidates(using: browserDetection)
-        for browserSource in installedBrowsers {
-            do {
-                let perSource = try self.importSessions(from: browserSource, logger: logger)
-                sessions.append(contentsOf: perSource)
-            } catch {
-                BrowserCookieAccessGate.recordIfNeeded(error)
-                log("\(browserSource.displayName) cookie import failed: \(error.localizedDescription)")
-            }
-        }
-
-        guard !sessions.isEmpty else {
-            throw FactoryStatusProbeError.noSessionCookie
-        }
-        return sessions
-    }
+    public typealias SessionInfo = BrowserCookieImportSupport.SessionInfo<FactoryCookieImporter>
 
     public static func importSessions(
         from browserSource: Browser,
@@ -106,32 +67,13 @@ public enum FactoryCookieImporter {
         return sessions
     }
 
-    /// Attempts to import Factory cookies using the standard browser import order.
-    public static func importSession(
-        browserDetection: BrowserDetection,
-        logger: ((String) -> Void)? = nil) throws -> SessionInfo
-    {
-        let sessions = try self.importSessions(browserDetection: browserDetection, logger: logger)
-        guard let first = sessions.first else {
-            throw FactoryStatusProbeError.noSessionCookie
-        }
-        return first
-    }
-
-    /// Check if Factory session cookies are available
-    public static func hasSession(browserDetection: BrowserDetection, logger: ((String) -> Void)? = nil) -> Bool {
-        do {
-            return try !(self.importSessions(browserDetection: browserDetection, logger: logger)).isEmpty
-        } catch {
-            return false
-        }
-    }
-
     private static func cookieNames(from cookies: [HTTPCookie]) -> String {
         let names = Set(cookies.map { "\($0.name)@\($0.domain)" }).sorted()
         return names.joined(separator: ", ")
     }
 }
+
+#endif
 
 // MARK: - Factory API Models
 
@@ -272,7 +214,7 @@ public struct FactoryBillingWindow: Codable, Sendable {
         return min(100, max(0, self.usedPercent))
     }
 
-    public func rateWindow(windowMinutes: Int?, title: String, now: Date) -> RateWindow {
+    public func rateWindow(windowMinutes: Int?, now: Date) -> RateWindow {
         let reset = self.resetAt(now: now)
         return RateWindow(
             usedPercent: self.effectiveUsedPercent(now: now),
@@ -297,9 +239,7 @@ public struct FlexibleFactoryDate: Codable, Sendable {
             return
         }
 
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let parsed = fractional.date(from: string) ?? ISO8601DateFormatter().date(from: string) {
+        if let parsed = ISO8601DateParser.parse(string) {
             self.date = parsed
             return
         }
@@ -468,26 +408,32 @@ public struct FactoryStatusSnapshot: Sendable {
             identity: identity)
     }
 
+    public static let coreWindowIDPrefix = "factory-core-"
+
+    public static func isCoreWindowID(_ id: String) -> Bool {
+        id.hasPrefix(self.coreWindowIDPrefix)
+    }
+
     private func tokenRateLimitsUsageSnapshot(from limits: FactoryTokenRateLimits) -> UsageSnapshot {
         let now = Date()
-        let primary = limits.standard.fiveHour.rateWindow(windowMinutes: 5 * 60, title: "5h", now: now)
-        let secondary = limits.standard.weekly.rateWindow(windowMinutes: 7 * 24 * 60, title: "7-day", now: now)
-        let tertiary = limits.standard.monthly.rateWindow(windowMinutes: nil, title: "Monthly", now: now)
+        let primary = limits.standard.fiveHour.rateWindow(windowMinutes: 5 * 60, now: now)
+        let secondary = limits.standard.weekly.rateWindow(windowMinutes: 7 * 24 * 60, now: now)
+        let tertiary = limits.standard.monthly.rateWindow(windowMinutes: nil, now: now)
 
         let coreWindows: [NamedRateWindow]? = if let core = limits.core, core.hasUsageData {
             [
                 NamedRateWindow(
-                    id: "factory-core-5h",
+                    id: "\(Self.coreWindowIDPrefix)5h",
                     title: "Core 5h",
-                    window: core.fiveHour.rateWindow(windowMinutes: 5 * 60, title: "Core 5h", now: now)),
+                    window: core.fiveHour.rateWindow(windowMinutes: 5 * 60, now: now)),
                 NamedRateWindow(
-                    id: "factory-core-7d",
+                    id: "\(Self.coreWindowIDPrefix)7d",
                     title: "Core 7-day",
-                    window: core.weekly.rateWindow(windowMinutes: 7 * 24 * 60, title: "Core 7-day", now: now)),
+                    window: core.weekly.rateWindow(windowMinutes: 7 * 24 * 60, now: now)),
                 NamedRateWindow(
-                    id: "factory-core-monthly",
+                    id: "\(Self.coreWindowIDPrefix)monthly",
                     title: "Core Monthly",
-                    window: core.monthly.rateWindow(windowMinutes: nil, title: "Core Monthly", now: now)),
+                    window: core.monthly.rateWindow(windowMinutes: nil, now: now)),
             ]
         } else {
             nil
@@ -585,203 +531,6 @@ public struct FactoryStatusSnapshot: Sendable {
     }
 }
 
-// MARK: - Factory Status Probe Error
-
-public enum FactoryStatusProbeError: LocalizedError, Sendable {
-    case notLoggedIn
-    case networkError(String)
-    case parseFailed(String)
-    case noSessionCookie
-
-    public var errorDescription: String? {
-        switch self {
-        case .notLoggedIn:
-            "No usable Droid session found. Log in to app.factory.ai in \(factoryCookieImportOrder.loginHint), " +
-                "then refresh Droid."
-        case let .networkError(msg):
-            "Factory API error: \(msg)"
-        case let .parseFailed(msg):
-            "Could not parse Factory usage: \(msg)"
-        case .noSessionCookie:
-            "No Factory session found. Please log in to app.factory.ai in \(factoryCookieImportOrder.loginHint)."
-        }
-    }
-}
-
-// MARK: - Factory Session Store
-
-public actor FactorySessionStore {
-    public static let shared = FactorySessionStore()
-
-    private var sessionCookies: [HTTPCookie] = []
-    private var bearerToken: String?
-    private var refreshToken: String?
-    private var fileURL: URL
-    private var didLoadFromDisk = false
-
-    private init() {
-        let fm = FileManager.default
-        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fm.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("CodexBar", isDirectory: true)
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        self.fileURL = dir.appendingPathComponent("factory-session.json")
-    }
-
-    public func setCookies(_ cookies: [HTTPCookie]) {
-        self.didLoadFromDisk = true
-        self.sessionCookies = cookies
-        self.saveToDisk()
-    }
-
-    public func getCookies() -> [HTTPCookie] {
-        self.loadFromDiskIfNeeded()
-        return self.sessionCookies
-    }
-
-    public func clearCookies() {
-        self.loadFromDiskIfNeeded()
-        self.didLoadFromDisk = true
-        self.sessionCookies = []
-        self.saveToDisk()
-    }
-
-    public func setBearerToken(_ token: String?) {
-        self.didLoadFromDisk = true
-        self.bearerToken = token
-        self.saveToDisk()
-    }
-
-    public func getBearerToken() -> String? {
-        self.loadFromDiskIfNeeded()
-        return self.bearerToken
-    }
-
-    public func setRefreshToken(_ token: String?) {
-        self.didLoadFromDisk = true
-        self.refreshToken = token
-        self.saveToDisk()
-    }
-
-    public func getRefreshToken() -> String? {
-        self.loadFromDiskIfNeeded()
-        return self.refreshToken
-    }
-
-    public func clearSession() {
-        self.didLoadFromDisk = true
-        self.sessionCookies = []
-        self.bearerToken = nil
-        self.refreshToken = nil
-        try? FileManager.default.removeItem(at: self.fileURL)
-    }
-
-    public func hasValidSession() -> Bool {
-        self.loadFromDiskIfNeeded()
-        return !self.sessionCookies.isEmpty || self.bearerToken != nil || self.refreshToken != nil
-    }
-
-    func resetInMemoryForTesting() {
-        self.sessionCookies = []
-        self.bearerToken = nil
-        self.refreshToken = nil
-        self.didLoadFromDisk = false
-    }
-
-    func useFileURLForTesting(_ fileURL: URL) {
-        self.fileURL = fileURL
-        self.sessionCookies = []
-        self.bearerToken = nil
-        self.refreshToken = nil
-        self.didLoadFromDisk = false
-        try? FileManager.default.removeItem(at: fileURL)
-    }
-
-    private func saveToDisk() {
-        let cookieData = self.sessionCookies.compactMap { cookie -> [String: Any]? in
-            guard let props = cookie.properties else { return nil }
-            var serializable: [String: Any] = [:]
-            for (key, value) in props {
-                let keyString = key.rawValue
-                if let date = value as? Date {
-                    serializable[keyString] = date.timeIntervalSince1970
-                    serializable[keyString + "_isDate"] = true
-                } else if let url = value as? URL {
-                    serializable[keyString] = url.absoluteString
-                    serializable[keyString + "_isURL"] = true
-                } else if JSONSerialization.isValidJSONObject([value]) ||
-                    value is String ||
-                    value is Bool ||
-                    value is NSNumber
-                {
-                    serializable[keyString] = value
-                }
-            }
-            return serializable
-        }
-
-        var payload: [String: Any] = [:]
-        if !cookieData.isEmpty {
-            payload["cookies"] = cookieData
-        }
-        if let bearerToken {
-            payload["bearerToken"] = bearerToken
-        }
-        if let refreshToken {
-            payload["refreshToken"] = refreshToken
-        }
-
-        guard !payload.isEmpty,
-              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted])
-        else {
-            try? FileManager.default.removeItem(at: self.fileURL)
-            return
-        }
-        try? data.write(to: self.fileURL)
-    }
-
-    private func loadFromDisk() {
-        guard let data = try? Data(contentsOf: self.fileURL),
-              let json = try? JSONSerialization.jsonObject(with: data)
-        else { return }
-
-        var cookieArray: [[String: Any]] = []
-        if let dict = json as? [String: Any] {
-            if let stored = dict["cookies"] as? [[String: Any]] {
-                cookieArray = stored
-            }
-            self.bearerToken = dict["bearerToken"] as? String
-            self.refreshToken = dict["refreshToken"] as? String
-        } else if let stored = json as? [[String: Any]] {
-            cookieArray = stored
-        }
-
-        self.sessionCookies = cookieArray.compactMap { props in
-            var cookieProps: [HTTPCookiePropertyKey: Any] = [:]
-            for (key, value) in props {
-                if key.hasSuffix("_isDate") || key.hasSuffix("_isURL") { continue }
-
-                let propKey = HTTPCookiePropertyKey(key)
-
-                if props[key + "_isDate"] as? Bool == true, let interval = value as? TimeInterval {
-                    cookieProps[propKey] = Date(timeIntervalSince1970: interval)
-                } else if props[key + "_isURL"] as? Bool == true, let urlString = value as? String {
-                    cookieProps[propKey] = URL(string: urlString)
-                } else {
-                    cookieProps[propKey] = value
-                }
-            }
-            return HTTPCookie(properties: cookieProps)
-        }
-    }
-
-    private func loadFromDiskIfNeeded() {
-        guard !self.didLoadFromDisk else { return }
-        self.didLoadFromDisk = true
-        self.loadFromDisk()
-    }
-}
-
 // MARK: - Factory Status Probe
 
 public struct FactoryStatusProbe: Sendable {
@@ -835,6 +584,7 @@ public struct FactoryStatusProbe: Sendable {
         cookieHeaderOverride: String? = nil,
         logger: ((String) -> Void)? = nil) async throws -> FactoryStatusSnapshot
     {
+        #if os(macOS)
         let log: (String) -> Void = { msg in logger?("[factory] \(msg)") }
         var lastError: Error?
 
@@ -887,8 +637,8 @@ public struct FactoryStatusProbe: Sendable {
             }
         }
 
-        // Filter to only installed browsers to avoid unnecessary keychain prompts
-        let installedChromiumAndFirefox = [.chrome, .firefox].cookieImportCandidates(using: self.browserDetection)
+        let otherBrowsers = factoryCookieImportOrder.filter { $0 != .safari }
+            .cookieImportCandidates(using: self.browserDetection)
 
         let attempts: [() async -> FetchAttemptResult] = [
             { await self.attemptStoredCookies(logger: log) },
@@ -897,8 +647,8 @@ public struct FactoryStatusProbe: Sendable {
             { await self.attemptLocalStorageTokens(logger: log) },
             { await self.attemptBrowserCookies(logger: log, sources: [.safari]) },
             { await self.attemptWorkOSCookies(logger: log, sources: [.safari]) },
-            { await self.attemptBrowserCookies(logger: log, sources: installedChromiumAndFirefox) },
-            { await self.attemptWorkOSCookies(logger: log, sources: installedChromiumAndFirefox) },
+            { await self.attemptBrowserCookies(logger: log, sources: otherBrowsers) },
+            { await self.attemptWorkOSCookies(logger: log, sources: otherBrowsers) },
         ]
 
         for attempt in attempts {
@@ -914,8 +664,14 @@ public struct FactoryStatusProbe: Sendable {
 
         if let lastError { throw lastError }
         throw FactoryStatusProbeError.noSessionCookie
+        #else
+        _ = cookieHeaderOverride
+        _ = logger
+        throw FactoryStatusProbeError.notSupported
+        #endif
     }
 
+    #if os(macOS)
     private enum FetchAttemptResult {
         case success(FactoryStatusSnapshot)
         case failure(Error)
@@ -926,9 +682,9 @@ public struct FactoryStatusProbe: Sendable {
         logger: @escaping (String) -> Void,
         sources: [Browser]) async -> FetchAttemptResult
     {
-        do {
-            var lastError: Error?
-            for browserSource in sources {
+        var lastError: Error?
+        for browserSource in sources {
+            do {
                 let sessions = try FactoryCookieImporter.importSessions(from: browserSource, logger: logger)
                 for session in sessions {
                     logger("Using cookies from \(session.sourceLabel)")
@@ -945,14 +701,14 @@ public struct FactoryStatusProbe: Sendable {
                         logger("Browser session fetch failed for \(session.sourceLabel): \(error.localizedDescription)")
                     }
                 }
+            } catch {
+                BrowserCookieAccessGate.recordIfNeeded(error)
+                logger("\(browserSource.displayName) cookie import failed: \(error.localizedDescription)")
+                lastError = error
             }
-            if let lastError { return .failure(lastError) }
-            return .skipped
-        } catch {
-            BrowserCookieAccessGate.recordIfNeeded(error)
-            logger("Browser cookie import failed: \(error.localizedDescription)")
-            return .failure(error)
         }
+        if let lastError { return .failure(lastError) }
+        return .skipped
     }
 
     private func attemptStoredCookies(logger: (String) -> Void) async -> FetchAttemptResult {
@@ -1049,7 +805,7 @@ public struct FactoryStatusProbe: Sendable {
         for browserSource in sources {
             do {
                 let query = BrowserCookieQuery(domains: ["workos.com"])
-                let sources = try BrowserCookieClient().codexBarRecords(
+                let sources = try FactoryCookieImporter.cookieClient.codexBarRecords(
                     matching: query,
                     in: browserSource,
                     logger: log)
@@ -1209,7 +965,9 @@ public struct FactoryStatusProbe: Sendable {
         cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
     }
 
-    private func fetchWithCookieHeader(
+    #endif
+
+    func fetchWithCookieHeader(
         _ cookieHeader: String,
         bearerToken: String?,
         baseURL: URL) async throws -> FactoryStatusSnapshot
@@ -1398,6 +1156,7 @@ public struct FactoryStatusProbe: Sendable {
         }
     }
 
+    #if os(macOS)
     private static func baseURLCandidates(default baseURL: URL, cookies: [HTTPCookie]) -> [URL] {
         let cookieDomains = Set(
             cookies.map {
@@ -1436,29 +1195,6 @@ public struct FactoryStatusProbe: Sendable {
             return legacySession
         }
         return accessToken ?? sessionToken
-    }
-
-    private func fetchWithBearerToken(
-        _ bearerToken: String,
-        logger: (String) -> Void) async throws -> FactoryStatusSnapshot
-    {
-        let candidates = [Self.apiBaseURL, self.baseURL]
-        var lastError: Error?
-        for baseURL in candidates {
-            if baseURL != Self.apiBaseURL {
-                logger("Trying Factory bearer base URL: \(baseURL.host ?? baseURL.absoluteString)")
-            }
-            do {
-                return try await self.fetchWithCookieHeader(
-                    "",
-                    bearerToken: bearerToken,
-                    baseURL: baseURL)
-            } catch {
-                lastError = error
-            }
-        }
-        if let lastError { throw lastError }
-        throw FactoryStatusProbeError.notLoggedIn
     }
 
     private func fetchWorkOSAccessToken(
@@ -1609,6 +1345,8 @@ public struct FactoryStatusProbe: Sendable {
         return description.localizedCaseInsensitiveContains("missing refresh token")
     }
 
+    #endif
+
     private func buildSnapshot(
         authInfo: FactoryAuthResponse,
         usageData: FactoryUsageResponse,
@@ -1687,53 +1425,3 @@ private func factoryNormalizedString(_ value: String?) -> String? {
     }
     return value
 }
-
-#else
-
-// MARK: - Factory (Unsupported)
-
-public enum FactoryStatusProbeError: LocalizedError, Sendable {
-    case notSupported
-
-    public var errorDescription: String? {
-        "Factory is only supported on macOS."
-    }
-}
-
-public struct FactoryStatusSnapshot: Sendable {
-    public init() {}
-
-    public func toUsageSnapshot() -> UsageSnapshot {
-        UsageSnapshot(
-            primary: RateWindow(usedPercent: 0, windowMinutes: nil, resetsAt: nil, resetDescription: nil),
-            secondary: nil,
-            tertiary: nil,
-            providerCost: nil,
-            updatedAt: Date(),
-            identity: nil)
-    }
-}
-
-public struct FactoryStatusProbe: Sendable {
-    public init(
-        baseURL: URL = URL(string: "https://app.factory.ai")!,
-        timeout: TimeInterval = 15.0,
-        browserDetection: BrowserDetection,
-        transport: any ProviderHTTPTransport = ProviderHTTPClient.shared)
-    {
-        _ = baseURL
-        _ = timeout
-        _ = browserDetection
-        _ = transport
-    }
-
-    public func fetch(
-        cookieHeaderOverride _: String? = nil,
-        logger: ((String) -> Void)? = nil) async throws -> FactoryStatusSnapshot
-    {
-        _ = logger
-        throw FactoryStatusProbeError.notSupported
-    }
-}
-
-#endif
