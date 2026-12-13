@@ -1070,6 +1070,36 @@ struct StatusItemAnimationTests {
         #expect(lines?.weeklySeverity == .normal)
     }
 
+    /// Fork (2026-07-14 ruling, regression from the 0.87.0 merge): labeled S:/W: lines resolve by semantic
+    /// lane for every provider, so a weekly-only Claude payload shows "S:--" and its weekly on W:.
+    @Test
+    func `weekly-only claude snapshot keeps weekly usage out of the stacked session line`() {
+        let weekly = RateWindow(
+            usedPercent: 48,
+            windowMinutes: 10080,
+            resetsAt: nil,
+            resetDescription: nil)
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: weekly,
+            updatedAt: Date())
+
+        let windows = IconRemainingResolver.resolvedStackedWindows(snapshot: snapshot, style: .claude)
+        #expect(windows.session == nil)
+        #expect(windows.weekly?.usedPercent == 48)
+    }
+
+    @Test
+    func `claude session and weekly windows map to their stacked lanes`() {
+        let session = RateWindow(usedPercent: 12, windowMinutes: 300, resetsAt: nil, resetDescription: nil)
+        let weekly = RateWindow(usedPercent: 48, windowMinutes: 10080, resetsAt: nil, resetDescription: nil)
+        let snapshot = UsageSnapshot(primary: session, secondary: weekly, updatedAt: Date())
+
+        let windows = IconRemainingResolver.resolvedStackedWindows(snapshot: snapshot, style: .claude)
+        #expect(windows.session?.usedPercent == 12)
+        #expect(windows.weekly?.usedPercent == 48)
+    }
+
     @Test
     func `weekly-only codex snapshot keeps weekly usage out of the stacked session line`() {
         // Weekly-only shape shipped by the ChatGPT usage API for `prolite` plans:

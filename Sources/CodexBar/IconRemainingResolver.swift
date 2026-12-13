@@ -123,8 +123,19 @@ enum IconRemainingResolver {
                 session: semantic.session ?? snapshot.primary,
                 weekly: semantic.weekly ?? snapshot.secondary)
         }
+        // Fork (2026-07-14 ruling): labeled S:/W: text resolves by semantic lane, not position. Upstream's
+        // icon windows promote a lone weekly window into the primary slot (right for an unlabeled bar,
+        // wrong under an "S:" label), so prefer semantic lanes and use positions only for lanes the
+        // provider does not describe semantically — never repeating the other lane's window.
         let windows = self.resolvedWindows(snapshot: snapshot, style: style)
-        return (session: windows.primary, weekly: windows.secondary)
+        let semantic = UsageProvider(rawValue: style.rawValue).map {
+            ProviderDescriptorRegistry.descriptor(for: $0).presentation.semanticWindows(snapshot: snapshot)
+        }
+        let session = semantic?.session
+            ?? windows.primary.flatMap { $0 == semantic?.weekly ? nil : $0 }
+        let weekly = semantic?.weekly
+            ?? windows.secondary.flatMap { $0 == session ? nil : $0 }
+        return (session: session, weekly: weekly)
     }
 
     /// The window whose cap is the weekly quota — what pace projection runs against.

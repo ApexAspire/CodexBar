@@ -270,7 +270,9 @@ public enum DeepSeekProviderDescriptor {
             detailedUsageState: resolution.detailedUsageState,
             platformProfiles: resolution.profiles,
             platformBalanceOwner: balance.platformBalanceOwner,
-            updatedAt: balance.updatedAt).toUsageSnapshot()
+            updatedAt: balance.updatedAt,
+            // Fork (cae387c79): keep the rolling last-24h spend for the stacked S: line.
+            last24hCost: balance.last24hCost).toUsageSnapshot()
     }
 
     fileprivate static func loadPlatformUsage(

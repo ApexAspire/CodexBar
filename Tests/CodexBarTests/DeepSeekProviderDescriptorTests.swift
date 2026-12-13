@@ -140,6 +140,50 @@ struct DeepSeekProviderDescriptorTests {
         #expect(snapshot.deepseekPlatformProfiles.map(\.id) == ["chrome:Default"])
     }
 
+    /// Fork (cae387c79): the stacked S: line reads the rolling last-24h spend; combining the balance with a
+    /// browser-session summary must not drop it (regression from the upstream 0.87.0 merge).
+    @Test
+    func `combined session snapshot keeps the rolling last 24h spend`() async throws {
+        let balance = DeepSeekUsageSnapshot(
+            isAvailable: true,
+            currency: "USD",
+            totalBalance: 23.47,
+            grantedBalance: 0,
+            toppedUpBalance: 23.47,
+            updatedAt: Date(timeIntervalSince1970: 1),
+            last24hCost: 0.28)
+        let summary = DeepSeekUsageSummary(
+            todayTokens: 1,
+            currentMonthTokens: 2,
+            todayCost: 0.05,
+            currentMonthCost: 0.5,
+            requestCount: 1,
+            currentMonthRequestCount: 2,
+            topModel: "deepseek-chat",
+            categoryBreakdown: [],
+            daily: [],
+            currency: "USD",
+            updatedAt: Date(timeIntervalSince1970: 1))
+        let operations = DeepSeekProviderDescriptor.FetchOperations(
+            fetchUsage: { _, _, _ in balance },
+            resolveAutomaticSession: { _, _, _, _, _, _ in
+                DeepSeekPlatformTokenImporter.Resolution(
+                    profiles: [DeepSeekPlatformProfile(id: "chrome:Default", name: "Chrome — Personal")],
+                    selectedSummary: summary,
+                    detailedUsageState: .available)
+            })
+
+        let snapshot = try await DeepSeekProviderDescriptor._loadUsageForTesting(
+            apiKey: "valid",
+            context: Self.makeContext(),
+            optionalResolutionJoinGrace: .seconds(1),
+            operations: operations)
+
+        #expect(snapshot.deepseekDetailedUsageState == .available)
+        #expect(snapshot.deepseekBalance?.last24hCost == 0.28)
+        #expect(snapshot.deepseekBalance?.totalBalance == 23.47)
+    }
+
     @Test
     func `automatic resolution timeout is hard when the resolver ignores cancellation`() async throws {
         let operations = DeepSeekProviderDescriptor.FetchOperations(
