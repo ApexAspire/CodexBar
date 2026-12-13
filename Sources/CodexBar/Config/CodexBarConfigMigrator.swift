@@ -40,7 +40,8 @@ struct CodexBarConfigMigrator {
         let retirementKey = "codexbar.antigravitySupportedCLIMigrated." + configStore.fileURL.standardizedFileURL.path
         var state = MigrationState()
         // Provider normalization retires Antigravity accounts and source choices before any fetch.
-        state.didUpdate = !userDefaults.bool(forKey: retirementKey)
+        let firstLaunchForConfig = !userDefaults.bool(forKey: retirementKey)
+        state.didUpdate = firstLaunchForConfig
 
         // applyLegacyCookieSources reads only UserDefaults — cheap, runs unconditionally so
         // newly-added cookie-source keys are picked up on every launch.
@@ -67,6 +68,16 @@ struct CodexBarConfigMigrator {
         }
 
         if state.didUpdate {
+            if firstLaunchForConfig, existing != nil {
+                // An older build that cannot decode this version's provider list falls back to defaults and
+                // overwrites the file (fork d3fa4e31a did, wiping enablement and API-key token accounts).
+                // Keep the pre-upgrade bytes once so a downgrade is recoverable.
+                do {
+                    try configStore.writePreUpgradeBackup()
+                } catch {
+                    log.error("Failed to back up config before upgrade rewrite: \(error)")
+                }
+            }
             do {
                 try configStore.save(config)
             } catch {

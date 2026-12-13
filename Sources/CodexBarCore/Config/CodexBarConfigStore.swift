@@ -91,6 +91,18 @@ public struct CodexBarConfigStore: @unchecked Sendable {
         }
     }
 
+    public var preUpgradeBackupURL: URL {
+        self.fileURL.appendingPathExtension("pre-upgrade.bak")
+    }
+
+    /// Copies the current file verbatim (owner-only, like the config itself) before a version upgrade rewrites it.
+    public func writePreUpgradeBackup() throws {
+        guard self.fileManager.fileExists(atPath: self.fileURL.path) else { return }
+        let data = try Data(contentsOf: self.fileURL)
+        guard !data.isEmpty else { return }
+        try CredentialFileWriter.writePrivate(data, to: self.preUpgradeBackupURL)
+    }
+
     public func deleteIfPresent() throws {
         guard self.fileManager.fileExists(atPath: self.fileURL.path) else { return }
         try PrivateFileWriteLock.withLock(for: self.fileURL, fileManager: self.fileManager) {

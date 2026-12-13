@@ -641,7 +641,8 @@ enum CostUsageClaudeCacheIO {
         cacheRoot: URL? = nil,
         reportContext: CostUsageReportContext = .regular) -> URL
     {
-        precondition(provider == .claude || provider == .vertexai)
+        // Fork (2b2122288): ZAI/GLM turns are scanned from Claude transcripts into their own `zai-*.json` artifact.
+        precondition(provider == .claude || provider == .vertexai || provider == .zai)
         let root = cacheRoot ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
             .appendingPathComponent("CodexBar", isDirectory: true)
         // Parsing filters dates before selecting duplicate responses, so independent report windows

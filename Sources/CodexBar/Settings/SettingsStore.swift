@@ -441,6 +441,11 @@ final class SettingsStore {
         userDefaults.removeObject(forKey: "showCodexUsage")
         userDefaults.removeObject(forKey: "showClaudeUsage")
         LaunchAtLoginManager.setEnabled(self.launchAtLogin)
+        if hadExistingConfig, !self.providerDetectionCompleted {
+            // Detection is first-run only. A config that predates this launch (upgrade, reinstall, or a
+            // defaults reset) already holds the user's enablement; detection would overwrite it.
+            self.providerDetectionCompleted = true
+        }
         if performInitialProviderDetection {
             self.runInitialProviderDetectionIfNeeded()
         }
