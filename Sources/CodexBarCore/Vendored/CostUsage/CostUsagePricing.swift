@@ -1,5 +1,6 @@
 import Foundation
 
+// swiftlint:disable:next type_body_length
 enum CostUsagePricing {
     private static let codexPriorityInputTokenLimit = 272_000
     static let codexUnattributedModel = "unknown"
@@ -879,7 +880,7 @@ enum CostUsagePricing {
     /// faster than a table in this repo can track, and a stale hard-coded rate produces a confident
     /// wrong number; models.dev is already fetched and cached for Claude and Codex, so an unknown
     /// model simply returns nil here and the row stays counted in tokens but unpriced.
-    static func gatewayCostUSD(
+    static func gatewayCostUSD( // swiftlint:disable:this function_parameter_count
         providerID: String,
         model: String,
         inputTokens: Int,

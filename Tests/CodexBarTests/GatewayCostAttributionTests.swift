@@ -6,8 +6,8 @@ import Testing
 /// the ordinary `~/.claude/projects` transcripts. Before the split they were counted as Claude
 /// usage, because the scanner accepted any assistant row carrying a model and a usage block.
 @Suite struct GatewayCostAttributionTests {
-    private func transcript(models: [String]) -> String {
-        models.enumerated().map { index, model in
+    private func transcript(models: [String]) throws -> String {
+        try models.enumerated().map { index, model in
             let line: [String: Any] = [
                 "type": "assistant",
                 "timestamp": "2026-08-29T1\(index):00:00.000Z",
@@ -24,7 +24,7 @@ import Testing
                     ],
                 ],
             ]
-            return String(data: try! JSONSerialization.data(withJSONObject: line), encoding: .utf8)!
+            return try String(data: JSONSerialization.data(withJSONObject: line), encoding: .utf8)!
         }.joined(separator: "\n")
     }
 
@@ -125,11 +125,20 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
 
         let lines: [[String: Any]] = [
-            self.usageRecord(millis: 1_787_054_400_000, scope: "turn", model: "kimi-code/k3",
-                             input: 1000, output: 100, cacheRead: 5000),
-            self.usageRecord(millis: 1_787_058_000_000, scope: "turn",
-                             model: "kimi-code/kimi-for-coding",
-                             input: 200, output: 50, cacheRead: 1000),
+            self.usageRecord(
+                millis: 1_787_054_400_000,
+                scope: "turn",
+                model: "kimi-code/k3",
+                input: 1000,
+                output: 100,
+                cacheRead: 5000),
+            self.usageRecord(
+                millis: 1_787_058_000_000,
+                scope: "turn",
+                model: "kimi-code/kimi-for-coding",
+                input: 200,
+                output: 50,
+                cacheRead: 1000),
         ]
         try self.write(lines, to: session.appendingPathComponent("wire.jsonl"))
 
@@ -152,10 +161,20 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
 
         let lines: [[String: Any]] = [
-            self.usageRecord(millis: 1_787_054_400_000, scope: "turn", model: "kimi-code/k3",
-                             input: 1000, output: 100, cacheRead: 5000),
-            self.usageRecord(millis: 1_787_058_000_000, scope: "session", model: "kimi-code/k3",
-                             input: 1000, output: 100, cacheRead: 5000),
+            self.usageRecord(
+                millis: 1_787_054_400_000,
+                scope: "turn",
+                model: "kimi-code/k3",
+                input: 1000,
+                output: 100,
+                cacheRead: 5000),
+            self.usageRecord(
+                millis: 1_787_058_000_000,
+                scope: "session",
+                model: "kimi-code/k3",
+                input: 1000,
+                output: 100,
+                cacheRead: 5000),
         ]
         try self.write(lines, to: session.appendingPathComponent("wire.jsonl"))
 
@@ -167,9 +186,14 @@ import Testing
 
     // MARK: - Helpers
 
+    // swiftlint:disable:next function_parameter_count
     private func usageRecord(
-        millis: Double, scope: String, model: String,
-        input: Int, output: Int, cacheRead: Int) -> [String: Any]
+        millis: Double,
+        scope: String,
+        model: String,
+        input: Int,
+        output: Int,
+        cacheRead: Int) -> [String: Any]
     {
         [
             "type": "usage.record",
@@ -184,8 +208,8 @@ import Testing
     }
 
     private func write(_ lines: [[String: Any]], to url: URL) throws {
-        let text = lines
-            .map { String(data: try! JSONSerialization.data(withJSONObject: $0), encoding: .utf8)! }
+        let text = try lines
+            .map { try String(data: JSONSerialization.data(withJSONObject: $0), encoding: .utf8)! }
             .joined(separator: "\n")
         try text.write(to: url, atomically: true, encoding: .utf8)
     }

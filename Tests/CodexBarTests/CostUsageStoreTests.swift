@@ -956,6 +956,7 @@ extension CostUsageStoreTests {
 
 extension CostUsageStoreTests {
     private static let testedPredecessorParserHashes = [
+        "e64dded73fdd3d8f", // Fork 0.87.0 merge build; its stores must survive the corrected hash.
         "08c0f6e34497a122", // Retain native history while revision 16 reparses bare usage.
         "822b2792490a7205", // Missing-source scheduling preserves current rows and checkpoints.
         "8d78f6fd21825c2c", // Native Codex rows survive the xAI-only pricing change.

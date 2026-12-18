@@ -5,9 +5,15 @@ import Testing
 
 @MainActor
 @Suite struct KimiInlineDashboardTests {
+    // swiftlint:disable:next function_parameter_count
     private func entry(
-        _ date: String, input: Int, output: Int, cacheRead: Int,
-        cost: Double, model: String, requests: Int) -> CostUsageDailyReport.Entry
+        _ date: String,
+        input: Int,
+        output: Int,
+        cacheRead: Int,
+        cost: Double,
+        model: String,
+        requests: Int) -> CostUsageDailyReport.Entry
     {
         CostUsageDailyReport.Entry(
             date: date,
@@ -20,21 +26,35 @@ import Testing
             costUSD: cost,
             modelsUsed: [model],
             modelBreakdowns: [CostUsageDailyReport.ModelBreakdown(
-                modelName: model, costUSD: cost,
-                totalTokens: input + output + cacheRead, requestCount: requests)])
+                modelName: model,
+                costUSD: cost,
+                totalTokens: input + output + cacheRead,
+                requestCount: requests)])
     }
 
     private var snapshot: CostUsageTokenSnapshot {
         CostUsageTokenSnapshot(
             sessionTokens: 6300,
             sessionCostUSD: 2,
-            last30DaysTokens: 11_600,
+            last30DaysTokens: 11600,
             last30DaysCostUSD: 3,
             daily: [
-                self.entry("2026-08-29", input: 500, output: 100, cacheRead: 4700,
-                           cost: 1, model: "kimi-k2.7-code", requests: 4),
-                self.entry("2026-08-30", input: 300, output: 200, cacheRead: 5800,
-                           cost: 2, model: "kimi-k3", requests: 6),
+                self.entry(
+                    "2026-08-29",
+                    input: 500,
+                    output: 100,
+                    cacheRead: 4700,
+                    cost: 1,
+                    model: "kimi-k2.7-code",
+                    requests: 4),
+                self.entry(
+                    "2026-08-30",
+                    input: 300,
+                    output: 200,
+                    cacheRead: 5800,
+                    cost: 2,
+                    model: "kimi-k3",
+                    requests: 6),
             ],
             updatedAt: Date())
     }
@@ -54,9 +74,12 @@ import Testing
     /// dashboard builder at all — a chart of nothing is worse than no chart.
     @Test func `empty history produces no points`() {
         let empty = CostUsageTokenSnapshot(
-            sessionTokens: nil, sessionCostUSD: nil,
-            last30DaysTokens: nil, last30DaysCostUSD: nil,
-            daily: [], updatedAt: Date())
+            sessionTokens: nil,
+            sessionCostUSD: nil,
+            last30DaysTokens: nil,
+            last30DaysCostUSD: nil,
+            daily: [],
+            updatedAt: Date())
         #expect(UsageMenuCardView.Model.kimiInlineDashboard(empty).points.isEmpty)
     }
 }

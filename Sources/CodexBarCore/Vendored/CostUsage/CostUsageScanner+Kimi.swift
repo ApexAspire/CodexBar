@@ -28,7 +28,9 @@ extension CostUsageScanner {
         var output = 0
         var calls = 0
 
-        var total: Int { self.input + self.cacheRead + self.cacheCreation + self.output }
+        var total: Int {
+            self.input + self.cacheRead + self.cacheCreation + self.output
+        }
 
         mutating func add(input: Int, cacheRead: Int, cacheCreation: Int, output: Int) {
             self.input += input

@@ -23,8 +23,8 @@ extension UsageMenuCardView.Model {
         let cacheRead = sum(\.cacheReadTokens)
         let requests = daily.reduce(0) { $0 + ($1.requestCount ?? 0) }
 
-        // Spend is what the same traffic would have cost on Moonshot's metered API — the plan
-        // itself is a subscription, so this is a comparison figure, not a bill.
+        /// Spend is what the same traffic would have cost on Moonshot's metered API — the plan
+        /// itself is a subscription, so this is a comparison figure, not a bill.
         func money(_ value: Double?) -> String {
             value.map { UsageFormatter.currencyString(max(0, $0), currencyCode: snapshot.currencyCode) } ?? "—"
         }
@@ -46,13 +46,13 @@ extension UsageMenuCardView.Model {
         if let topModel {
             details.append("\(L("Top model")): \(Self.kimiShortModelName(topModel))")
         }
-        details.append("\(L("input")): \(UsageFormatter.tokenCountString(input))")
-        details.append("\(L("cached input")): \(UsageFormatter.tokenCountString(cacheRead))")
+        details.append("\(L("Input")): \(UsageFormatter.tokenCountString(input))")
+        details.append("\(L("Cached input")): \(UsageFormatter.tokenCountString(cacheRead))")
         details.append("\(L("output")): \(UsageFormatter.tokenCountString(output))")
         details.append("\(L("requests")): \(requests)")
 
         return InlineUsageDashboardModel(
-            accessibilityLabel: L("Kimi 30 day token usage trend"),
+            accessibilityLabel: L("%@: %@", "Kimi", L("Token history")),
             valueStyle: .tokens,
             kpis: [
                 .init(

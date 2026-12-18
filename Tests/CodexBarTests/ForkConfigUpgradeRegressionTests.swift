@@ -8,234 +8,234 @@ import Testing
 @Suite(.serialized)
 struct ForkConfigUpgradeRegressionTests {
     static let forkConfigJSON = #"""
-{
- "providers": [
-  {
-   "cookieSource": "off",
-   "enabled": true,
-   "id": "codex"
-  },
-  {
-   "enabled": false,
-   "id": "openai"
-  },
-  {
-   "enabled": false,
-   "id": "azureopenai"
-  },
-  {
-   "enabled": true,
-   "id": "claude"
-  },
-  {
-   "enabled": false,
-   "id": "cursor"
-  },
-  {
-   "enabled": false,
-   "id": "opencode"
-  },
-  {
-   "enabled": false,
-   "id": "opencodego"
-  },
-  {
-   "enabled": false,
-   "id": "alibaba"
-  },
-  {
-   "enabled": false,
-   "id": "alibabatokenplan"
-  },
-  {
-   "enabled": false,
-   "id": "factory"
-  },
-  {
-   "enabled": false,
-   "id": "gemini"
-  },
-  {
-   "enabled": true,
-   "id": "antigravity",
-   "source": "auto"
-  },
-  {
-   "enabled": false,
-   "id": "copilot"
-  },
-  {
-   "enabled": false,
-   "id": "devin"
-  },
-  {
-   "enabled": true,
-   "id": "zai",
-   "tokenAccounts": {
-    "accounts": [
-     {
-      "addedAt": 1794265510.031549,
-      "id": "166711B2-4739-4D9D-98D0-5CE14D897679",
-      "label": "codexbar-studio",
-      "token": "fixture-zai-api-key"
-     }
-    ],
-    "activeIndex": 0,
-    "version": 1
-   }
-  },
-  {
-   "enabled": false,
-   "id": "minimax"
-  },
-  {
-   "enabled": false,
-   "id": "manus"
-  },
-  {
-   "enabled": false,
-   "id": "kimi"
-  },
-  {
-   "enabled": false,
-   "id": "kilo"
-  },
-  {
-   "enabled": false,
-   "id": "kiro"
-  },
-  {
-   "enabled": false,
-   "id": "vertexai"
-  },
-  {
-   "enabled": false,
-   "id": "augment"
-  },
-  {
-   "enabled": false,
-   "id": "jetbrains"
-  },
-  {
-   "enabled": false,
-   "id": "kimik2"
-  },
-  {
-   "enabled": false,
-   "id": "moonshot"
-  },
-  {
-   "enabled": false,
-   "id": "amp"
-  },
-  {
-   "enabled": false,
-   "id": "t3chat"
-  },
-  {
-   "enabled": false,
-   "id": "ollama"
-  },
-  {
-   "enabled": false,
-   "id": "synthetic"
-  },
-  {
-   "enabled": false,
-   "id": "warp"
-  },
-  {
-   "enabled": false,
-   "id": "openrouter"
-  },
-  {
-   "enabled": false,
-   "id": "elevenlabs"
-  },
-  {
-   "enabled": false,
-   "id": "windsurf"
-  },
-  {
-   "enabled": false,
-   "id": "perplexity"
-  },
-  {
-   "enabled": false,
-   "id": "mimo"
-  },
-  {
-   "enabled": false,
-   "id": "doubao"
-  },
-  {
-   "enabled": false,
-   "id": "abacus"
-  },
-  {
-   "enabled": false,
-   "id": "mistral"
-  },
-  {
-   "enabled": true,
-   "id": "deepseek",
-   "tokenAccounts": {
-    "accounts": [
-     {
-      "addedAt": 1794265242.731514,
-      "id": "53BC656A-4EF5-4311-9AB2-C77094DB58BA",
-      "label": "codexbar",
-      "token": "fixture-deepseek-api-key"
-     }
-    ],
-    "activeIndex": 0,
-    "version": 1
-   }
-  },
-  {
-   "enabled": false,
-   "id": "codebuff"
-  },
-  {
-   "enabled": false,
-   "id": "crof"
-  },
-  {
-   "enabled": false,
-   "id": "venice"
-  },
-  {
-   "enabled": false,
-   "id": "commandcode"
-  },
-  {
-   "enabled": false,
-   "id": "stepfun"
-  },
-  {
-   "enabled": false,
-   "id": "bedrock"
-  },
-  {
-   "enabled": false,
-   "id": "grok"
-  },
-  {
-   "enabled": false,
-   "id": "groq"
-  },
-  {
-   "enabled": false,
-   "id": "llmproxy"
-  },
-  {
-   "enabled": false,
-   "id": "deepgram"
-  }
- ],
- "version": 1
-}
-"""#
+    {
+     "providers": [
+      {
+       "cookieSource": "off",
+       "enabled": true,
+       "id": "codex"
+      },
+      {
+       "enabled": false,
+       "id": "openai"
+      },
+      {
+       "enabled": false,
+       "id": "azureopenai"
+      },
+      {
+       "enabled": true,
+       "id": "claude"
+      },
+      {
+       "enabled": false,
+       "id": "cursor"
+      },
+      {
+       "enabled": false,
+       "id": "opencode"
+      },
+      {
+       "enabled": false,
+       "id": "opencodego"
+      },
+      {
+       "enabled": false,
+       "id": "alibaba"
+      },
+      {
+       "enabled": false,
+       "id": "alibabatokenplan"
+      },
+      {
+       "enabled": false,
+       "id": "factory"
+      },
+      {
+       "enabled": false,
+       "id": "gemini"
+      },
+      {
+       "enabled": true,
+       "id": "antigravity",
+       "source": "auto"
+      },
+      {
+       "enabled": false,
+       "id": "copilot"
+      },
+      {
+       "enabled": false,
+       "id": "devin"
+      },
+      {
+       "enabled": true,
+       "id": "zai",
+       "tokenAccounts": {
+        "accounts": [
+         {
+          "addedAt": 1794265510.031549,
+          "id": "166711B2-4739-4D9D-98D0-5CE14D897679",
+          "label": "codexbar-studio",
+          "token": "fixture-zai-api-key"
+         }
+        ],
+        "activeIndex": 0,
+        "version": 1
+       }
+      },
+      {
+       "enabled": false,
+       "id": "minimax"
+      },
+      {
+       "enabled": false,
+       "id": "manus"
+      },
+      {
+       "enabled": false,
+       "id": "kimi"
+      },
+      {
+       "enabled": false,
+       "id": "kilo"
+      },
+      {
+       "enabled": false,
+       "id": "kiro"
+      },
+      {
+       "enabled": false,
+       "id": "vertexai"
+      },
+      {
+       "enabled": false,
+       "id": "augment"
+      },
+      {
+       "enabled": false,
+       "id": "jetbrains"
+      },
+      {
+       "enabled": false,
+       "id": "kimik2"
+      },
+      {
+       "enabled": false,
+       "id": "moonshot"
+      },
+      {
+       "enabled": false,
+       "id": "amp"
+      },
+      {
+       "enabled": false,
+       "id": "t3chat"
+      },
+      {
+       "enabled": false,
+       "id": "ollama"
+      },
+      {
+       "enabled": false,
+       "id": "synthetic"
+      },
+      {
+       "enabled": false,
+       "id": "warp"
+      },
+      {
+       "enabled": false,
+       "id": "openrouter"
+      },
+      {
+       "enabled": false,
+       "id": "elevenlabs"
+      },
+      {
+       "enabled": false,
+       "id": "windsurf"
+      },
+      {
+       "enabled": false,
+       "id": "perplexity"
+      },
+      {
+       "enabled": false,
+       "id": "mimo"
+      },
+      {
+       "enabled": false,
+       "id": "doubao"
+      },
+      {
+       "enabled": false,
+       "id": "abacus"
+      },
+      {
+       "enabled": false,
+       "id": "mistral"
+      },
+      {
+       "enabled": true,
+       "id": "deepseek",
+       "tokenAccounts": {
+        "accounts": [
+         {
+          "addedAt": 1794265242.731514,
+          "id": "53BC656A-4EF5-4311-9AB2-C77094DB58BA",
+          "label": "codexbar",
+          "token": "fixture-deepseek-api-key"
+         }
+        ],
+        "activeIndex": 0,
+        "version": 1
+       }
+      },
+      {
+       "enabled": false,
+       "id": "codebuff"
+      },
+      {
+       "enabled": false,
+       "id": "crof"
+      },
+      {
+       "enabled": false,
+       "id": "venice"
+      },
+      {
+       "enabled": false,
+       "id": "commandcode"
+      },
+      {
+       "enabled": false,
+       "id": "stepfun"
+      },
+      {
+       "enabled": false,
+       "id": "bedrock"
+      },
+      {
+       "enabled": false,
+       "id": "grok"
+      },
+      {
+       "enabled": false,
+       "id": "groq"
+      },
+      {
+       "enabled": false,
+       "id": "llmproxy"
+      },
+      {
+       "enabled": false,
+       "id": "deepgram"
+      }
+     ],
+     "version": 1
+    }
+    """#
 
     static let enabledBefore: Set<UsageProvider> = [.codex, .claude, .antigravity, .zai, .deepseek]
 
@@ -298,7 +298,7 @@ struct ForkConfigUpgradeRegressionTests {
         await settings.configPersistTask?.value
         await settings.configPersistWriteTask?.value
         Self.expectUpgradePreserved(settings.config)
-        Self.expectUpgradePreserved(try #require(try store.load()))
+        try Self.expectUpgradePreserved(#require(try store.load()))
     }
 
     @Test
@@ -312,7 +312,7 @@ struct ForkConfigUpgradeRegressionTests {
 
     @Test
     @MainActor
-    func `zai and deepseek fetch environments read the preserved token accounts`() async throws {
+    func `zai and deepseek fetch environments read the preserved token accounts`() {
         let store = Self.writeFixture(suite: "fork-upgrade-env")
         defer { try? FileManager.default.removeItem(at: store.fileURL.deletingLastPathComponent()) }
         let settings = Self.makeSettings(store: store, defaults: InMemoryUserDefaults())
@@ -342,7 +342,7 @@ struct ForkConfigUpgradeRegressionTests {
         settings.updateProviderConfig(provider: .codex) { $0.extrasEnabled = true }
         await settings.configPersistTask?.value
         await settings.configPersistWriteTask?.value
-        Self.expectUpgradePreserved(try #require(try store.load()))
+        try Self.expectUpgradePreserved(#require(try store.load()))
         let written = try #require(
             try JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
         let future = (written["providers"] as? [[String: Any]])?.first { $0["id"] as? String == "futureprovider" }
@@ -360,7 +360,7 @@ struct ForkConfigUpgradeRegressionTests {
         await settings.configPersistWriteTask?.value
         #expect(!settings.configNeedsReload)
         Self.expectUpgradePreserved(settings.config)
-        Self.expectUpgradePreserved(try #require(try store.load()))
+        try Self.expectUpgradePreserved(#require(try store.load()))
     }
 
     @MainActor

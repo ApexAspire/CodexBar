@@ -1048,6 +1048,7 @@
 "Install a JetBrains IDE with AI Assistant enabled, then refresh CodexBar." = "Instala un IDE de JetBrains con AI Assistant activado y después actualiza CodexBar.";
 "just now" = "ahora mismo";
 "Last %d day" = "Último %d día";
+"Last 24h" = "Últimas 24 h";
 "Last 30 days" = "Últimos 30 días";
 "Lasts until reset" = "Dura hasta el restablecimiento";
 "Login with Google" = "Iniciar sesión con Google";

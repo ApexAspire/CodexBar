@@ -40,6 +40,7 @@ struct NativeHighlightDeferredMenuRebuild {
 }
 
 @MainActor
+// swiftlint:disable:next type_body_length
 final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControlling {
     // Disable SwiftUI menu cards + menu refresh work in tests to avoid swiftpm-testing-helper crashes.
     static var menuCardRenderingEnabled = !SettingsStore.isRunningTests
@@ -885,7 +886,8 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         let maximum = MenuBarStatusItemPlacementPreflight.currentMaximumPreferredPosition()
         let keys = ordered.map {
             MenuBarStatusItemPlacementPreflight.preferredPositionKey(
-                autosaveName: StatusItemIdentity.provider($0.instanceID).autosaveName(defaults: self.settings.userDefaults))
+                autosaveName: StatusItemIdentity.provider($0.instanceID)
+                    .autosaveName(defaults: self.settings.userDefaults))
         }
         // Capture all slots before AppKit teardown can update another item's saved position.
         let positions = keys.compactMap { key -> Double? in

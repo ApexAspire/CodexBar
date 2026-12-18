@@ -690,6 +690,7 @@
 "z.ai API token not found. Set apiKey in ~/.codexbar/config.json or Z_AI_API_KEY." = "không tìm thấy z.ai API token. Đặt apiKey trong ~/.codexbar/config.json hoặc Z_AI_API_KEY.";
 "Missing DeepSeek API key." = "Thiếu khóa DeepSeek API.";
 "All Systems Operational" = "Tất cả hệ thống đều hoạt động";
+"Last 24h" = "24 giờ qua";
 "Last 30 days" = "30 ngày qua";
 "This month" = "Tháng này";
 "Store multiple OpenAI API keys." = "Lưu trữ nhiều khóa OpenAI API.";

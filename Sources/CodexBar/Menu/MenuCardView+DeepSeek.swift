@@ -5,7 +5,7 @@ extension UsageMenuCardView.Model {
     static func deepSeekSupplementalMetrics(input: Input) -> [Metric] {
         // Provider-specific by design: only DeepSeek publishes the locally sampled rolling-spend figure.
         guard input.provider == .deepseek, let snapshot = input.snapshot,
-              let metric = Self.deepSeekLast24hMetric(snapshot: snapshot)
+              let metric = deepSeekLast24hMetric(snapshot: snapshot)
         else { return [] }
         return [metric]
     }

@@ -80,13 +80,13 @@ enum MenuBarDisplayText {
         guard let usage = snapshot.deepseekBalance else { return nil }
         let symbol = usage.currencySymbol
 
-        let spendText: String = if let spend = usage.last24hCost ?? usage.todayCost {
+        let spendText = if let spend = usage.last24hCost ?? usage.todayCost {
             "S:\(symbol)\(String(format: "%.2f", max(0, spend)))"
         } else {
             "S:—"
         }
 
-        let balanceText: String = if let totalBalance = usage.totalBalance {
+        let balanceText = if let totalBalance = usage.totalBalance {
             "B:\(symbol)\(String(format: "%.2f", totalBalance))"
         } else {
             "B:—"

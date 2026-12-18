@@ -89,7 +89,8 @@ enum IconRemainingResolver {
         style: IconStyle)
         -> (session: RateWindow?, weekly: RateWindow?)
     {
-        // Provider-specific by design: fork stacked text keeps a weekly-only Codex payload off the S: line via its consumer projection.
+        // Provider-specific by design: fork stacked text keeps a weekly-only Codex payload off the S: line via its
+        // consumer projection.
         if style == .codex {
             let projection = CodexConsumerProjection.make(
                 surface: .menuBar,

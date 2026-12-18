@@ -20,8 +20,8 @@ struct MenuBarStatusItemPlacementPreservationTests {
         }
     }
 
+    /// Fork (Tahoe recovery regression): corrupt positions are never restored, but never deleted either.
     @Test(arguments: [true, false])
-    // Fork (Tahoe recovery regression): corrupt positions are never restored, but never deleted either.
     func `hide or removal never restores or deletes a corrupt saved placement`(cleared: Bool) {
         let key = MenuBarStatusItemPlacementPreflight.preferredPositionKey(autosaveName: "codexbar-codex")
         let defaults = InMemoryUserDefaults(values: [key: 6247])
@@ -37,8 +37,8 @@ struct MenuBarStatusItemPlacementPreservationTests {
         }
     }
 
+    /// Fork (Tahoe recovery regression): no saved position means nothing to protect; leave AppKit's value alone.
     @Test
-    // Fork (Tahoe recovery regression): no saved position means nothing to protect; leave AppKit's value alone.
     func `new placement without a saved position is left untouched for every identity`() {
         let key = MenuBarStatusItemPlacementPreflight.preferredPositionKey(autosaveName: "codexbar-codex")
         let otherKey = MenuBarStatusItemPlacementPreflight.preferredPositionKey(autosaveName: "codexbar-claude")

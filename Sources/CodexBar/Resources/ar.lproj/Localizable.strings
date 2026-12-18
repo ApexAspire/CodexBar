@@ -700,6 +700,7 @@
 "z.ai API token not found. Set apiKey in ~/.codexbar/config.json or Z_AI_API_KEY." = "z.ai API الرمز لم يعثر عليه. اضبط apiKey في ~/.codexbar/config.json أو Z_AI_API_KEY.";
 "Missing DeepSeek API key." = "مفتاح DeepSeek API مفقود.";
 "All Systems Operational" = "جميع الأنظمة تعمل";
+"Last 24h" = "آخر 24 ساعة";
 "Last 30 days" = "آخر 30 يوما";
 "This month" = "هذا الشهر";
 "Store multiple OpenAI API keys." = "خزن عدة مفاتيح OpenAI API.";

@@ -1069,6 +1069,7 @@
 "%d unreadable item(s) skipped" = "已略過 %d 個無法讀取的項目";
 "Login with Google" = "使用 Google 登入";
 "Manual cleanup: past sessions" = "手動清理：過去的工作階段";
+"Last 24h" = "近 24 小時";
 "Last 30 days" = "近 30 天";
 "Clearing removes past Codex session history." = "會移除過去的 Codex 工作階段歷史。";
 "%dd" = "%d 天";

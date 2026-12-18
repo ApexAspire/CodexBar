@@ -446,7 +446,7 @@ struct DeepSeekUsageCostParserTests {
         #expect(summary.todayTokens == 450) // 150 + 300
     }
 
-    // Fork regression (f6509944c)
+    /// Fork regression (f6509944c)
     @Test
     func `unknown usage types count toward sums instead of vanishing`() throws {
         // Regression (2026-08-30, same class as the ZAI CREDIT_LIMIT fix): if

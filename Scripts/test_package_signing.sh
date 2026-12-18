@@ -123,7 +123,9 @@ for team, configuration, signing, profile_present in itertools.product(
             continue
         assert result.returncode == 0, (team, configuration, signing, profile_present, result.stderr)
         bundle = 'com.steipete.codexbar' + ('.debug' if configuration == 'debug' else '')
-        expected_group = f'{team}.{bundle}'
+        # Fork: package_app.sh pins the app group to the upstream team prefix (APP_GROUP_TEAM_ID)
+        # so existing app-group data survives re-signing under the fork's own team.
+        expected_group = f'Y5PE65HELJ.{bundle}'
         app_entitlements = plistlib.loads((root / '.build/entitlements/CodexBar.entitlements').read_bytes())
         widget_entitlements = plistlib.loads((root / '.build/entitlements/CodexBarWidget.entitlements').read_bytes())
         assert app_entitlements['com.apple.security.application-groups'] == [expected_group]
@@ -135,7 +137,7 @@ for team, configuration, signing, profile_present in itertools.product(
         assert embedded.exists() == cloudkit
         if cloudkit:
             assert embedded.read_bytes() == profile.read_bytes()
-            assert app_entitlements['com.apple.application-identifier'] == expected_group
+            assert app_entitlements['com.apple.application-identifier'] == f'{team}.{bundle}'
             assert app_entitlements['com.apple.developer.team-identifier'] == team
             assert app_entitlements['com.apple.developer.icloud-services'] == ['CloudKit']
             assert app_entitlements['com.apple.developer.icloud-container-identifiers'] == [f'iCloud.{bundle}']
@@ -200,7 +202,8 @@ with tempfile.TemporaryDirectory(prefix='codexbar-identity-test-') as directory:
         app_entitlements = plistlib.loads(app_path.read_bytes())
         widget_entitlements = plistlib.loads((app_path.parent / 'CodexBarWidget.entitlements').read_bytes())
         suffix = '.debug' if configuration == 'debug' else ''
-        expected_group = [f'{expected_team}.com.steipete.codexbar{suffix}']
+        # Fork: the app group stays on the upstream team prefix regardless of the signing team.
+        expected_group = [f'Y5PE65HELJ.com.steipete.codexbar{suffix}']
         expected_app = {
             'com.apple.security.application-groups': expected_group,
             'com.apple.security.automation.apple-events': True,

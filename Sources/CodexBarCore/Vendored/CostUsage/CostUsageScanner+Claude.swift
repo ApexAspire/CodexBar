@@ -300,8 +300,8 @@ extension CostUsageScanner {
         case .all: true
         case .vertexAIOnly: row.isVertexAI == true
         // Fork (2b2122288): z.ai GLM turns live in the same transcripts; separate them by model id.
-        case .glmOnly: Self.modelNameLooksGLM(row.model)
-        case .excludeVertexAI: row.isVertexAI != true && !Self.modelNameLooksGLM(row.model)
+        case .glmOnly: self.modelNameLooksGLM(row.model)
+        case .excludeVertexAI: row.isVertexAI != true && !self.modelNameLooksGLM(row.model)
         }
     }
 

@@ -1143,7 +1143,9 @@ struct StatusItemAnimationTests {
             secondary: rateLimit,
             updatedAt: Date())
 
-        let windows = IconRemainingResolver.resolvedStackedWindows(snapshot: snapshot, style: IconStyle(provider: .kimi))
+        let windows = IconRemainingResolver.resolvedStackedWindows(
+            snapshot: snapshot,
+            style: IconStyle(provider: .kimi))
         #expect(windows.session?.usedPercent == 75)
         #expect(windows.weekly?.usedPercent == 25)
 
@@ -1188,7 +1190,9 @@ struct StatusItemAnimationTests {
 
         // Durations, not positions, decide the lanes when a payload arrives out of order.
         let swapped = UsageSnapshot(primary: weekly, secondary: fiveHour, updatedAt: Date())
-        let swappedWindows = IconRemainingResolver.resolvedStackedWindows(snapshot: swapped, style: IconStyle(provider: .zai))
+        let swappedWindows = IconRemainingResolver.resolvedStackedWindows(
+            snapshot: swapped,
+            style: IconStyle(provider: .zai))
         #expect(swappedWindows.session?.usedPercent == 12)
         #expect(swappedWindows.weekly?.usedPercent == 2)
     }

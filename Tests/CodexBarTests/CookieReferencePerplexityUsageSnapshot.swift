@@ -23,7 +23,7 @@ public struct PerplexityUsageSnapshot: Sendable {
         // degrade into a visible uncategorized pool, never a fake
         // "0/0 credits, 100% used" primary lane. Known expired promotional
         // grants are still excluded below.
-        let knownTypes: Set<String> = ["recurring", "promotional", "purchased"]
+        let knownTypes: Set = ["recurring", "promotional", "purchased"]
         let recurring = response.creditGrants.filter { $0.type == "recurring" }
         let promotional = response.creditGrants.filter {
             $0.type == "promotional" && ($0.expiresAtTs ?? .infinity) > now.timeIntervalSince1970

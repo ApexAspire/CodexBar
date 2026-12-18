@@ -651,6 +651,7 @@
 "z.ai API token not found. Set apiKey in ~/.codexbar/config.json or Z_AI_API_KEY." = "未找到 z.ai API 令牌。请在 ~/.codexbar/config.json 中设置 apiKey，或设置 Z_AI_API_KEY。";
 "Missing DeepSeek API key." = "缺少 DeepSeek API 密钥。";
 "All Systems Operational" = "系统全部正常";
+"Last 24h" = "近 24 小时";
 "Last 30 days" = "近 30 天";
 "Spend" = "花费";
 "Daily cost" = "每日费用";
