@@ -774,7 +774,10 @@ extension SettingsStore {
     var claudeOAuthPromptFreeCredentialsEnabled: Bool {
         get { self.claudeOAuthKeychainPromptMode == .never }
         set {
-            self.claudeOAuthKeychainReadStrategy = .securityFramework
+            // Fork: turning prompt-free off returns to the prompt-free `/usr/bin/security` reader default.
+            self.claudeOAuthKeychainReadStrategy = newValue
+                ? .securityFramework
+                : ClaudeOAuthKeychainReadStrategyPreference.forkDefault
             if newValue {
                 self.claudeOAuthKeychainPromptMode = .never
             } else if self.claudeOAuthKeychainPromptMode == .never {

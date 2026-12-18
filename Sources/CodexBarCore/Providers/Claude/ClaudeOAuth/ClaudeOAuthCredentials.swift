@@ -1072,6 +1072,8 @@ public enum ClaudeOAuthCredentialsStore {
             case .never:
                 return false
             case .onlyOnUserAction:
+                // Fork: the `/usr/bin/security` reader cannot raise a dialog, so background sync stays on.
+                if ClaudeOAuthCredentialsStore.shouldPreferSecurityCLIKeychainRead() { return true }
                 if ProviderInteractionContext.current != .userInitiated {
                     if ProcessInfo.processInfo.environment["CODEXBAR_DEBUG_CLAUDE_OAUTH_FLOW"] == "1" {
                         ClaudeOAuthCredentialsStore.log.debug(

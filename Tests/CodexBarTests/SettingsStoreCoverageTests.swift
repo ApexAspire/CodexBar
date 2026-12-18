@@ -685,7 +685,7 @@ struct SettingsStoreCoverageTests {
         #expect(settings.claudeOAuthKeychainPromptMode == .never)
 
         settings.claudeOAuthPromptFreeCredentialsEnabled = false
-        #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
+        #expect(settings.claudeOAuthKeychainReadStrategy == ClaudeOAuthKeychainReadStrategyPreference.forkDefault)
         #expect(settings.claudeOAuthKeychainPromptMode == .onlyOnUserAction)
     }
 
