@@ -38,7 +38,7 @@ struct ClaudeSecurityCLIPromptPolicyTests {
     }
 
     @Test(arguments: ClaudeOAuthKeychainPromptMode.allCases, [ProviderInteraction.background, .userInitiated])
-    func `security CLI launch respects stored prompt policy`(
+    func `security CLI launch is prompt free unless stored policy is never`(
         mode: ClaudeOAuthKeychainPromptMode,
         interaction: ProviderInteraction)
     {
@@ -58,8 +58,20 @@ struct ClaudeSecurityCLIPromptPolicyTests {
                 }
             }
         }
-        let allowed = mode == .always || (mode == .onlyOnUserAction && interaction == .userInitiated)
+        // `/usr/bin/security` is on Claude Code's item ACL, so the fork reads in the background too.
+        let allowed = mode != .never
         #expect(reads.value == (allowed ? 1 : 0))
+    }
+
+    @Test(arguments: ClaudeOAuthKeychainReadStrategy.allCases, [false, true])
+    func `auto safe sources still allow the prompt free security CLI repair`(
+        strategy: ClaudeOAuthKeychainReadStrategy,
+        safeOnly: Bool)
+    {
+        let allowed = ClaudeUsageFetcher.allowsClaudeKeychainRepairWithoutPrompt(
+            safeCredentialSourcesOnly: safeOnly,
+            readStrategy: strategy)
+        #expect(allowed == (!safeOnly || strategy == .securityCLIExperimental))
     }
 }
 #endif

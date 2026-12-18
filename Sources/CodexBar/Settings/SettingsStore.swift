@@ -841,17 +841,9 @@ extension SettingsStore {
 
     private static func loadClaudeOAuthKeychainReadStrategyRaw(userDefaults: UserDefaults) -> String? {
         let key = "claudeOAuthKeychainReadStrategy"
-        guard let raw = userDefaults.string(forKey: key) else { return nil }
-        guard let strategy = ClaudeOAuthKeychainReadStrategy(rawValue: raw) else { return raw }
-        guard strategy == .securityCLIExperimental else { return raw }
-
-        let migrated = ClaudeOAuthKeychainReadStrategy.securityFramework.rawValue
-        userDefaults.set(migrated, forKey: key)
-        let promptModeKey = "claudeOAuthKeychainPromptMode"
-        if userDefaults.string(forKey: promptModeKey) == nil {
-            userDefaults.set(ClaudeOAuthKeychainPromptMode.never.rawValue, forKey: promptModeKey)
-        }
-        return migrated
+        // Fork: keep a stored `securityCLIExperimental` choice; it is the prompt-free reader for Claude Code's
+        // Keychain item (see `ClaudeOAuthKeychainReadStrategyPreference.forkDefault`).
+        return userDefaults.string(forKey: key)
     }
 
     private static func loadConfettiOnResetDefaults(userDefaults: UserDefaults) -> (session: Bool, weekly: Bool) {

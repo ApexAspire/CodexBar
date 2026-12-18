@@ -599,9 +599,10 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `claude keychain read strategy defaults to security framework`() {
+    func `claude keychain read strategy defaults to the fork security CLI reader`() {
         let settings = Self.makeSettingsStore()
-        #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
+        #expect(settings.claudeOAuthKeychainReadStrategy == .securityCLIExperimental)
+        #expect(ClaudeOAuthKeychainReadStrategyPreference.forkDefault == .securityCLIExperimental)
     }
 
     @Test
@@ -622,7 +623,7 @@ struct SettingsStoreCoverageTests {
     }
 
     @Test
-    func `claude legacy security CLI read strategy preserves no prompt intent`() throws {
+    func `claude stored security CLI read strategy is kept without rewriting prompt policy`() throws {
         let suite = "SettingsStoreCoverageTests-claude-keychain-read-strategy-migration-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -633,19 +634,17 @@ struct SettingsStoreCoverageTests {
 
         let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
 
-        #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
-        #expect(settings.claudeOAuthKeychainPromptMode == .never)
-        #expect(settings.claudeOAuthPromptFreeCredentialsEnabled)
+        #expect(settings.claudeOAuthKeychainReadStrategy == .securityCLIExperimental)
+        #expect(settings.claudeOAuthKeychainPromptMode == .onlyOnUserAction)
+        #expect(!settings.claudeOAuthPromptFreeCredentialsEnabled)
         #expect(
             defaults.string(forKey: "claudeOAuthKeychainReadStrategy")
-                == ClaudeOAuthKeychainReadStrategy.securityFramework.rawValue)
-        #expect(
-            defaults.string(forKey: "claudeOAuthKeychainPromptMode")
-                == ClaudeOAuthKeychainPromptMode.never.rawValue)
+                == ClaudeOAuthKeychainReadStrategy.securityCLIExperimental.rawValue)
+        #expect(defaults.string(forKey: "claudeOAuthKeychainPromptMode") == nil)
     }
 
     @Test
-    func `claude legacy security CLI migration preserves explicit prompt policy`() throws {
+    func `claude stored security CLI read strategy preserves explicit prompt policy`() throws {
         let suite = "SettingsStoreCoverageTests-claude-keychain-explicit-prompt-migration-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -659,7 +658,7 @@ struct SettingsStoreCoverageTests {
 
         let settings = Self.makeSettingsStore(userDefaults: defaults, configStore: configStore)
 
-        #expect(settings.claudeOAuthKeychainReadStrategy == .securityFramework)
+        #expect(settings.claudeOAuthKeychainReadStrategy == .securityCLIExperimental)
         #expect(settings.claudeOAuthKeychainPromptMode == .always)
         #expect(!settings.claudeOAuthPromptFreeCredentialsEnabled)
     }

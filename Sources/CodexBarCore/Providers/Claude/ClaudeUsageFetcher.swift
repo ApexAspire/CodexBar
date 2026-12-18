@@ -818,6 +818,17 @@ extension ClaudeUsageFetcher {
         try await OAuthExecutor(fetcher: self).load(allowDelegatedRetry: allowDelegatedRetry)
     }
 
+    /// Auto mode restricts background OAuth to "safe" credential sources. Fork: the `/usr/bin/security` reader
+    /// counts as safe — it is the item's own trusted tool, so it cannot raise a Keychain dialog — and without it a
+    /// keychain-only Claude Code install has no background source at all once CodexBar's cache lapses.
+    static func allowsClaudeKeychainRepairWithoutPrompt(
+        safeCredentialSourcesOnly: Bool,
+        readStrategy: ClaudeOAuthKeychainReadStrategy = ClaudeOAuthKeychainReadStrategyPreference.current()) -> Bool
+    {
+        guard safeCredentialSourcesOnly else { return true }
+        return ClaudeOAuthCredentialsStore.shouldPreferSecurityCLIKeychainRead(readStrategy: readStrategy)
+    }
+
     private static func loadOAuthCredentialRecord(
         environment: [String: String],
         allowKeychainPrompt: Bool,
@@ -837,7 +848,8 @@ extension ClaudeUsageFetcher {
             environment: environment,
             allowKeychainPrompt: allowKeychainPrompt,
             respectKeychainPromptCooldown: respectKeychainPromptCooldown,
-            allowClaudeKeychainRepairWithoutPrompt: !safeCredentialSourcesOnly,
+            allowClaudeKeychainRepairWithoutPrompt: Self.allowsClaudeKeychainRepairWithoutPrompt(
+                safeCredentialSourcesOnly: safeCredentialSourcesOnly),
             // Explicit OAuth is an authority boundary. Retain malformed safe credentials so a
             // retry remains terminal instead of turning corruption into ambient CLI fallback.
             clearInvalidCache: clearInvalidCache)

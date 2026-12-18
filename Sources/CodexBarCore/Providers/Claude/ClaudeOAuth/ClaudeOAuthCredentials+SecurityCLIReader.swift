@@ -95,8 +95,9 @@ extension ClaudeOAuthCredentialsStore {
         // `/usr/bin/security` is not constrained by Security.framework's no-UI flags. Keep the ownership gate at
         // the process-launch boundary so no caller can bypass it by selecting the experimental reader.
         guard self.keychainAccessAllowed else { return nil }
-        let mode = ClaudeOAuthKeychainPromptPreference.storedMode()
-        guard mode == .always || mode == .onlyOnUserAction && interaction == .userInitiated else { return nil }
+        // `/usr/bin/security` is the item's own trusted writer, so this read does not raise a dialog and is
+        // allowed in background refreshes. `.never` still opts out of touching Claude Code's item at all.
+        guard ClaudeOAuthKeychainPromptPreference.storedMode() != .never else { return nil }
         let interactionMetadata = interaction == .userInitiated ? "user" : "background"
 
         do {

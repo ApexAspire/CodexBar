@@ -17,11 +17,23 @@ public enum ClaudeOAuthKeychainReadStrategyPreference {
         if let taskOverride { return taskOverride }
         #endif
         if let raw = userDefaults.string(forKey: self.userDefaultsKey) {
-            let strategy = ClaudeOAuthKeychainReadStrategy(rawValue: raw) ?? .securityFramework
-            return strategy == .securityCLIExperimental ? .securityFramework : strategy
+            return ClaudeOAuthKeychainReadStrategy(rawValue: raw) ?? .securityFramework
         }
-        return .securityFramework
+        #if DEBUG
+        // Unit tests must not spawn `/usr/bin/security` against the developer's login keychain.
+        if KeychainTestSafety.shouldIsolateUserStateUnderTests() {
+            return .securityFramework
+        }
+        #endif
+        return self.forkDefault
     }
+
+    /// Fork divergence from upstream #1879: Claude Code (re)creates `Claude Code-credentials` with
+    /// `/usr/bin/security`, so that tool is the only application on the item's ACL and every token refresh
+    /// drops any grant CodexBar was given. Security.framework reads therefore fail silently in the background
+    /// (or prompt on every refresh), while `/usr/bin/security` reads stay prompt-free. Reading Claude Code's
+    /// item still requires the explicit direct-read consent (#2634).
+    public static let forkDefault: ClaudeOAuthKeychainReadStrategy = .securityCLIExperimental
 
     #if DEBUG
     public static func withTaskOverrideForTesting<T>(

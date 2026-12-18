@@ -536,7 +536,7 @@ struct ClaudeOAuthFetchStrategyAvailabilityTests {
     }
 
     @Test
-    func `auto mode experimental reader honors background prompt policy`() async {
+    func `auto mode experimental reader honors never prompt policy in background`() async {
         let context = self.makeContext(sourceMode: .auto)
         let strategy = ClaudeOAuthFetchStrategy()
         let securityData = Data("""
@@ -564,7 +564,7 @@ struct ClaudeOAuthFetchStrategyAvailabilityTests {
                 await ClaudeOAuthKeychainReadStrategyPreference.withTaskOverrideForTesting(
                     .securityCLIExperimental)
                 {
-                    await ClaudeOAuthKeychainPromptPreference.withTaskOverrideForTesting(.onlyOnUserAction) {
+                    await ClaudeOAuthKeychainPromptPreference.withTaskOverrideForTesting(.never) {
                         await ClaudeOAuthFetchStrategy.$nonInteractiveCredentialRecordOverride.withValue(
                             recordWithoutRequiredScope)
                         {
