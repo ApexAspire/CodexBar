@@ -1105,7 +1105,10 @@ public enum ClaudeOAuthCredentialsStore {
                 return nil
             }
 
-            if ClaudeOAuthCredentialsStore.shouldShowClaudeKeychainPreAlert() {
+            // Fork: the pre-alert guards a Security.framework dialog; the `/usr/bin/security` reader cannot raise one.
+            if !ClaudeOAuthCredentialsStore.shouldPreferSecurityCLIKeychainRead(),
+               ClaudeOAuthCredentialsStore.shouldShowClaudeKeychainPreAlert()
+            {
                 return nil
             }
 
@@ -1175,7 +1178,10 @@ public enum ClaudeOAuthCredentialsStore {
             guard ClaudeOAuthCredentialsStore
                 .shouldAllowClaudeCodeKeychainAccess(mode: mode) else { return nil }
 
-            if ClaudeOAuthCredentialsStore.shouldShowClaudeKeychainPreAlert() {
+            // Fork: the pre-alert guards a Security.framework dialog; the `/usr/bin/security` reader cannot raise one.
+            if !ClaudeOAuthCredentialsStore.shouldPreferSecurityCLIKeychainRead(),
+               ClaudeOAuthCredentialsStore.shouldShowClaudeKeychainPreAlert()
+            {
                 return nil
             }
 
