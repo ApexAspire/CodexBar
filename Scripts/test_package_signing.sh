@@ -29,6 +29,11 @@ source "$FUNCTIONS_FILE"
 unset CODEXBAR_SIGNING
 SIGNING_MODE=
 resolve_package_signing_mode
+# Fork: identity signing is the default (stable BTM/Bartender identity); adhoc is opt-in.
+[[ "$SIGNING_MODE" == "identity" ]]
+
+CODEXBAR_SIGNING=adhoc
+resolve_package_signing_mode
 [[ "$SIGNING_MODE" == "adhoc" ]]
 
 CODEXBAR_SIGNING=identity
