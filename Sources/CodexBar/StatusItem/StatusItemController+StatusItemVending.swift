@@ -55,6 +55,9 @@ extension StatusItemController {
     /// Removes a status item while keeping its saved menu bar position (see
     /// `MenuBarStatusItemPlacementPreservation`).
     func removeStatusItemPreservingPlacement(_ item: NSStatusItem) {
+        if let button = item.button {
+            self.stopObservingStackedTextAppearance(of: button)
+        }
         MenuBarStatusItemPlacementPreservation.preservingPreferredPosition(
             autosaveName: item.autosaveName ?? "", defaults: self.settings.userDefaults)
         {

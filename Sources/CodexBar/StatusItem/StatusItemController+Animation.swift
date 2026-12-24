@@ -391,9 +391,15 @@ extension StatusItemController {
            self.settings.menuBarDisplayMode == .stackedText,
            let stackedLines = self.menuBarStackedTextLines(for: provider, snapshot: snapshot)
         {
+            let appearance = Self.stackedTextAppearance(
+                application: NSApplication.shared.effectiveAppearance,
+                menuBar: button.effectiveAppearance)
+            // Register before the skip below: a merged/split switch drops the observer but keeps the signature.
+            self.observeStackedTextAppearance(of: button)
             let signature = [
                 "mode=stackedText",
                 "provider=\(provider.rawValue)",
+                "appearance=\(appearance.name.rawValue)",
                 "stackedSession=\(stackedLines.session)",
                 "stackedWeekly=\(stackedLines.weekly)",
                 "stackedSessionSev=\(stackedLines.sessionSeverity.debugLabel)",
@@ -406,6 +412,7 @@ extension StatusItemController {
             }
             self.installStackedTextView(
                 on: statusItem,
+                appearance: appearance,
                 content: StackedTextStatusView.Content(
                     provider: provider,
                     sessionText: stackedLines.session,
@@ -764,8 +771,37 @@ extension StatusItemController {
             showUsed: self.settings.usageBarsShowUsed)
     }
 
+    /// Dark Mode always has a dark menu bar, so trust the application there: a new button can still report
+    /// `.aqua` before it joins the bar. In Light Mode the wallpaper decides whether the bar is light or dark,
+    /// and only the button knows which.
+    static func stackedTextAppearance(application: NSAppearance, menuBar: NSAppearance) -> NSAppearance {
+        let isDark = [application, menuBar].contains {
+            $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        }
+        return NSAppearance(named: isDark ? .darkAqua : .aqua) ?? menuBar
+    }
+
+    /// The baked text colour must follow wallpaper-driven menu bar changes, which post no theme notification.
+    private func observeStackedTextAppearance(of button: NSStatusBarButton) {
+        let key = ObjectIdentifier(button)
+        guard self.stackedTextAppearanceObservers[key] == nil, !self.hasPreparedForAppShutdown else { return }
+        self.stackedTextAppearanceObservers[key] = StatusMenuAppearanceObserver(
+            source: button,
+            appearance: \NSStatusBarButton.effectiveAppearance)
+        { [weak self] _ in
+            guard let self, !self.hasPreparedForAppShutdown else { return }
+            // Render signatures include the appearance, so unchanged items are skipped.
+            self.updateIcons()
+        }
+    }
+
+    func stopObservingStackedTextAppearance(of button: NSStatusBarButton) {
+        self.stackedTextAppearanceObservers.removeValue(forKey: ObjectIdentifier(button))?.stop()
+    }
+
     private func installStackedTextView(
         on statusItem: NSStatusItem,
+        appearance: NSAppearance,
         content: StackedTextStatusView.Content)
     {
         guard let button = statusItem.button else { return }
@@ -773,12 +809,7 @@ extension StatusItemController {
         if let existing = self.stackedTextViews.removeValue(forKey: key) {
             existing.removeFromSuperview()
         }
-        // Resolve the text color against the system appearance (the macOS menu bar always follows it),
-        // not button.effectiveAppearance — which can still report .aqua before the status item has
-        // joined the dark menu bar at launch, baking black text into this non-template image.
-        let image = StackedTextStatusView.renderedImage(
-            for: content,
-            appearance: NSApplication.shared.effectiveAppearance)
+        let image = StackedTextStatusView.renderedImage(for: content, appearance: appearance)
         if button.image !== image {
             button.image = image
         }
@@ -797,6 +828,7 @@ extension StatusItemController {
 
     func removeStackedTextView(from statusItem: NSStatusItem) {
         guard let button = statusItem.button else { return }
+        self.stopObservingStackedTextAppearance(of: button)
         let key = ObjectIdentifier(button)
         guard let view = self.stackedTextViews.removeValue(forKey: key) else { return }
         view.removeFromSuperview()

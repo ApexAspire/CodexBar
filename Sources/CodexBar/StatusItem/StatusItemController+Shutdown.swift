@@ -29,6 +29,8 @@ extension StatusItemController {
         self.store.retireCredentialNotifications()
         self.menuAppearanceObserver?.stop()
         self.menuAppearanceObserver = nil
+        self.stackedTextAppearanceObservers.values.forEach { $0.stop() }
+        self.stackedTextAppearanceObservers.removeAll()
         self.blinkTask?.cancel()
         self.blinkTask = nil
         self.menuBarCountdownRefreshTask?.cancel()

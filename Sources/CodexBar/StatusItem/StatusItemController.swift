@@ -264,6 +264,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
     var quotaWarningFlashUntil: [ProviderInstanceID: Date] = [:]
     var quotaWarningFlashTasks: [ProviderInstanceID: Task<Void, Never>] = [:]
     var stackedTextViews: [ObjectIdentifier: StackedTextStatusView] = [:]
+    var stackedTextAppearanceObservers: [ObjectIdentifier: StatusMenuAppearanceObserver] = [:]
     var blinkForceUntil: Date?
     var loginPhase: LoginPhase = .idle {
         didSet {
